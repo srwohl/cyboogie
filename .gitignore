@@ -1,0 +1,30 @@
+# Build
+build/
+*.o
+*.a
+*.so
+*.dylib
+.cache
+
+# CMake
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+compile_commands.json
+CMakePresets.json.user
+
+# Pixi
+.pixi/
+
+# Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# ImGui state
+imgui.ini
+
+# Inspiration / reference folder
+inspire/
