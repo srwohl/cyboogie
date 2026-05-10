@@ -11,6 +11,8 @@
 #include "controller/ProvisioningService.hpp"
 #include "model/AppState.hpp"
 #include "model/ProvisioningState.hpp"
+#include "db/TangoConnection.hpp"
+#include "Theme.hpp"
 
 namespace tango {
 namespace {
@@ -44,7 +46,7 @@ void render_preflight(AppState& state, ProvisioningState& ps) {
 
     ImGui::Spacing();
     for (const auto& chk : ps.preflight_checks) {
-        ImVec4 col = chk.passed ? ImVec4(0.5f, 0.9f, 0.5f, 1.f) : ImVec4(0.9f, 0.4f, 0.4f, 1.f);
+        ImVec4 col = chk.passed ? theme::ok : theme::err;
         ImGui::PushStyleColor(ImGuiCol_Text, col);
         ImGui::Text("%s  %s", chk.passed ? "[OK]" : "[!!]", chk.label.c_str());
         ImGui::PopStyleColor();
@@ -61,12 +63,12 @@ void render_post_create(const ProvisioningState& ps) {
     ImGui::Separator();
     ImGui::TextUnformatted("Last registration result:");
     if (r.success) {
-        ImGui::TextColored(ImVec4(0.5f, 0.9f, 0.5f, 1.f), "[OK]  %s", r.device_name.c_str());
+        ImGui::TextColored(theme::ok, "[OK]  %s", r.device_name.c_str());
         ImGui::TextDisabled("  Server:  %s", r.server_instance.c_str());
         ImGui::TextDisabled("  Class:   %s", r.klass.c_str());
         ImGui::TextDisabled("  DB verified: %s", r.verified_in_db ? "yes" : "no (may need a moment)");
     } else {
-        ImGui::TextColored(ImVec4(0.9f, 0.4f, 0.4f, 1.f), "[ERR] %s", r.device_name.c_str());
+        ImGui::TextColored(theme::err, "[ERR] %s", r.device_name.c_str());
         if (!r.error.empty()) {
             ImGui::TextWrapped("  %s", r.error.c_str());
         }
@@ -399,8 +401,7 @@ void DeviceSetupPanel::render(AppState& state) {
         // Status message
         if (!ps.message.empty()) {
             ImGui::Spacing();
-            const ImVec4 col = ps.message_is_error ? ImVec4(0.9f, 0.4f, 0.4f, 1.f)
-                                                   : ImVec4(0.5f, 0.9f, 0.5f, 1.f);
+            const ImVec4 col = ps.message_is_error ? theme::err : theme::ok;
             ImGui::PushStyleColor(ImGuiCol_Text, col);
             ImGui::TextWrapped("%s", ps.message.c_str());
             ImGui::PopStyleColor();

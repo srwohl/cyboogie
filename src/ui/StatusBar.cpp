@@ -5,6 +5,7 @@
 #include "Icons.hpp"
 #include "Theme.hpp"
 #include "model/AppState.hpp"
+#include "db/TangoConnection.hpp"
 
 namespace tango {
 

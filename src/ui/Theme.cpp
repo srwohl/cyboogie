@@ -4,6 +4,13 @@
 
 namespace tango {
 
+namespace theme {
+ImVec4 ok   { 0.30f, 0.69f, 0.31f, 1.f };
+ImVec4 warn { 1.00f, 0.60f, 0.00f, 1.f };
+ImVec4 err  { 0.96f, 0.26f, 0.21f, 1.f };
+ImVec4 dim  { 0.53f, 0.53f, 0.53f, 1.f };
+}  // namespace theme
+
 void Theme::apply_dark() {
     ImGuiStyle& s = ImGui::GetStyle();
     ImVec4* c = s.Colors;
@@ -131,6 +138,11 @@ void Theme::apply_dark() {
 
     c[ImGuiCol_DockingPreview]      = { 0.039f, 0.518f, 1.f, 0.40f };
     c[ImGuiCol_DockingEmptyBg]      = bg1;
+
+    theme::ok   = { 0.30f, 0.69f, 0.31f, 1.f };
+    theme::warn = { 1.00f, 0.60f, 0.00f, 1.f };
+    theme::err  = { 0.96f, 0.26f, 0.21f, 1.f };
+    theme::dim  = { 0.53f, 0.53f, 0.53f, 1.f };
 }
 
 void Theme::apply_light() {
@@ -139,6 +151,11 @@ void Theme::apply_light() {
     s.WindowRounding = 4.f;
     s.FrameRounding  = 3.f;
     s.IndentSpacing  = 16.f;
+
+    theme::ok   = { 0.30f, 0.69f, 0.31f, 1.f };
+    theme::warn = { 1.00f, 0.60f, 0.00f, 1.f };
+    theme::err  = { 0.96f, 0.26f, 0.21f, 1.f };
+    theme::dim  = { 0.53f, 0.53f, 0.53f, 1.f };
 }
 
 // ---- Semantic tokens -------------------------------------------------------

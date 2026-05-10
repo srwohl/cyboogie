@@ -14,13 +14,6 @@ namespace tango {
 
 namespace {
 
-constexpr int kServerTab = 1;
-constexpr int kDeviceTab = 2;
-constexpr int kClassTab = 3;
-constexpr int kAliasTab = 4;
-constexpr int kAttributeAliasTab = 5;
-constexpr int kPropertyTab = 6;
-
 std::string trim_copy(std::string_view value) {
     std::string out(value);
     auto not_space = [](unsigned char ch) { return !std::isspace(ch); };
@@ -51,7 +44,7 @@ std::optional<std::string> device_from_attribute_name(std::string_view attribute
 NodeLocation make_device_location(const std::string& device_name) {
     auto split = split_device_name(device_name);
     NodeLocation location;
-    location.tab = kDeviceTab;
+    location.tab = static_cast<int>(Tab::Device);
     location.display_path = "Devices > " + device_name;
     location.stable_path_id = "member:" + device_name;
     location.reveal_path_ids = { "device_root" };
@@ -66,7 +59,7 @@ NodeLocation make_device_location(const std::string& device_name) {
 
 NodeLocation make_alias_location(const std::string& alias_name) {
     return NodeLocation{
-        .tab = kAliasTab,
+        .tab = static_cast<int>(Tab::Alias),
         .display_path = "Device Aliases > " + alias_name,
         .stable_path_id = "alias:" + alias_name,
         .reveal_path_ids = { "alias_root", "alias:" + alias_name },
@@ -75,7 +68,7 @@ NodeLocation make_alias_location(const std::string& alias_name) {
 
 NodeLocation make_attribute_alias_location(const std::string& alias_name) {
     return NodeLocation{
-        .tab = kAttributeAliasTab,
+        .tab = static_cast<int>(Tab::AttAlias),
         .display_path = "Attribute Aliases > " + alias_name,
         .stable_path_id = "att_alias:" + alias_name,
         .reveal_path_ids = { "attribute_alias_root", "att_alias:" + alias_name },
@@ -84,7 +77,7 @@ NodeLocation make_attribute_alias_location(const std::string& alias_name) {
 
 NodeLocation make_class_location(const std::string& class_name) {
     return NodeLocation{
-        .tab = kClassTab,
+        .tab = static_cast<int>(Tab::Class),
         .display_path = "Classes > " + class_name,
         .stable_path_id = "class:" + class_name,
         .reveal_path_ids = { "class_root", "class:" + class_name },
@@ -93,7 +86,7 @@ NodeLocation make_class_location(const std::string& class_name) {
 
 NodeLocation make_property_location(const std::string& object_name, const std::string& property_name) {
     return NodeLocation{
-        .tab = kPropertyTab,
+        .tab = static_cast<int>(Tab::Property),
         .display_path = "Free Properties > " + object_name + " > " + property_name,
         .stable_path_id = "property:" + object_name + "/" + property_name,
         .reveal_path_ids = {
@@ -145,7 +138,7 @@ std::optional<ServerDeviceMatch> find_server_device_match(TangoDbClient& db_clie
 NodeLocation make_server_location(const ServerDeviceMatch& match, const std::string& device_name) {
     const std::string server_instance = match.server_name + "/" + match.instance_name;
     return NodeLocation{
-        .tab = kServerTab,
+        .tab = static_cast<int>(Tab::Server),
         .display_path = "Servers > " + match.server_name + " > " + match.instance_name + " > "
                       + match.class_name + " > " + device_name,
         .stable_path_id = "server_device:" + device_name,
@@ -196,7 +189,7 @@ std::optional<NodeLocation> NodeLocator::locate_query(std::string_view query) co
     if (trimmed.find('/') != std::string::npos) {
         const size_t slash = trimmed.find('/');
         return NodeLocation{
-            .tab = kServerTab,
+            .tab = static_cast<int>(Tab::Server),
             .display_path = "Servers > " + trimmed,
             .stable_path_id = "instance:" + trimmed,
             .reveal_path_ids = {

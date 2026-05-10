@@ -1,5 +1,6 @@
 #include "TreePane.hpp"
 
+#include <cstddef>
 #include <imgui.h>
 #include <cstring>
 
@@ -7,6 +8,8 @@
 #include "Theme.hpp"
 #include "TreeView.hpp"
 #include "model/AppState.hpp"
+#include "model/TabSpec.hpp"
+#include "model/TreeModel.hpp"
 
 namespace tango {
 
@@ -40,39 +43,19 @@ void reveal_pending_path(TreeModel& tree, AppState& state) {
 
 void restore_selected_paths(TreeModel& tree, AppState& state) {
     auto& tab = state.active_tab_state();
-    if (tab.selected_paths.empty()) return;
+    if (tab.selected_path.empty()) return;
 
-    std::vector<int> restored;
-    restored.reserve(tab.selected_paths.size());
-    for (const auto& path_id : tab.selected_paths) {
-        if (auto idx = tree.find_by_stable_path_id(path_id)) restored.push_back(*idx);
-    }
-    if (restored.empty()) return;
+    auto idx = tree.find_by_stable_path_id(tab.selected_path);
+    if (!idx) return;
 
-    tree.set_selected(restored.back());
-    for (size_t i = restored.size(); i-- > 1;) {
-        tree.toggle_selected(restored[i - 1]);
-    }
-
-    state.focused_node = restored.front();
-    state.current_path = tree.display_path(restored.front());
-    tab.selected_path = tree.stable_node_path_id(restored.front());
+    tree.set_selected(*idx);
+    state.focused_node = *idx;
+    state.current_path = tree.display_path(*idx);
+    tab.selected_path = tree.stable_node_path_id(*idx);
+    tab.selected_paths = { tab.selected_path };
 }
 
 }  // namespace
-
-static const char* kTabLabels[] = {
-    "Col", "Srv", "Dev", "Cls", "Alias", "Att", "Prop"
-};
-static const char* kTabTooltips[] = {
-    "Collection view",
-    "Server view",
-    "Device view",
-    "Class view",
-    "Device alias view",
-    "Attribute alias view",
-    "Free property view",
-};
 
 void TreePane::render(AppState& state) {
     const int previous_tab = state.active_tab;
@@ -82,14 +65,16 @@ void TreePane::render(AppState& state) {
     }
 
     if (ImGui::BeginTabBar("##tree_tabs")) {
-        for (int i = 0; i < 7; ++i) {
+        const auto& specs = all_tab_specs();
+        for (std::size_t i = 0; i < specs.size(); ++i) {
             ImGuiTabItemFlags tab_flags = ImGuiTabItemFlags_None;
-            if (ImGui::BeginTabItem(kTabLabels[i], nullptr, tab_flags)) {
-                state.active_tab = i;
+            const TabSpec& spec = specs[i];
+            if (ImGui::BeginTabItem(spec.short_label, nullptr, tab_flags)) {
+                state.active_tab = static_cast<int>(spec.tab);
                 ImGui::EndTabItem();
             }
             if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("%s  [%d]", kTabTooltips[i], i + 1);
+                ImGui::SetTooltip("%s  [%d]", spec.tooltip, static_cast<int>(i) + 1);
             }
         }
         ImGui::EndTabBar();

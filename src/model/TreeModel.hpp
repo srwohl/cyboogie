@@ -7,23 +7,13 @@
 #include <cstdint>
 #include <vector>
 
-#include "NodeTypes.hpp"
+#include "TabSpec.hpp"
 
 namespace tango {
 
 class TangoDbClient;
 class AsyncDispatcher;
 class DbCache;
-
-enum class TreeViewKind {
-    Collection = 0,
-    Server = 1,
-    Device = 2,
-    Class = 3,
-    Alias = 4,
-    AttributeAlias = 5,
-    FreeProperty = 6,
-};
 
 enum class NodeIcon {
     ServerRoot,
@@ -54,7 +44,7 @@ struct LoadResult {
 
 class TreeModel {
 public:
-    TreeModel(TangoDbClient& client, AsyncDispatcher& dispatcher, DbCache& cache, TreeViewKind view_kind);
+    TreeModel(TangoDbClient& client, AsyncDispatcher& dispatcher, DbCache& cache, Tab tab);
     ~TreeModel();
 
     void refresh(bool bypass_cache = false);
@@ -63,7 +53,7 @@ public:
 
     void set_filter(std::string_view filter);
     const std::string& filter() const { return filter_; }
-    TreeViewKind view_kind() const { return view_kind_; }
+    Tab tab() const { return tab_; }
 
     const std::vector<TreeNode>& nodes() const { return nodes_; }
     int root_idx() const { return 0; }
@@ -107,6 +97,8 @@ private:
     void async_load_free_property_objects(int parent_idx);
     void async_load_free_property_names(int parent_idx, std::string object_name);
 
+    void sync_add_device_task_nodes(int parent_idx, std::string device_name);
+
     void dispatch_load(int idx);
     void async_load_list(int parent_idx, std::string cache_key, std::chrono::seconds ttl,
                          std::function<bool(std::vector<std::string>&, std::string&)> fetch,
@@ -117,7 +109,7 @@ private:
     TangoDbClient&    client_;
     AsyncDispatcher&  dispatcher_;
     DbCache&          cache_;
-    TreeViewKind      view_kind_;
+    Tab               tab_;
     std::vector<TreeNode> nodes_;
     std::vector<int>  selected_;
     std::optional<int> focused_;

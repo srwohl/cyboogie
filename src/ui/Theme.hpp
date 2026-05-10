@@ -1,6 +1,15 @@
 #pragma once
 
+#include <imgui.h>
+
 namespace tango {
+
+namespace theme {
+extern ImVec4 ok;
+extern ImVec4 warn;
+extern ImVec4 err;
+extern ImVec4 dim;
+}  // namespace theme
 
 struct Theme {
     static void apply_dark();

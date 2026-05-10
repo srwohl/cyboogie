@@ -14,7 +14,7 @@ enum class ConnState { Disconnected, Connecting, Connected, Failed };
 class TangoConnection {
 public:
     TangoConnection();
-    ~TangoConnection();
+    virtual ~TangoConnection();
 
     // Non-copyable, movable
     TangoConnection(const TangoConnection&) = delete;
@@ -23,19 +23,19 @@ public:
     TangoConnection& operator=(TangoConnection&&) = default;
 
     // Connect using explicit host:port. Synchronous in Phase 1.
-    void connect(const std::string& host, uint16_t port);
+    virtual void connect(const std::string& host, uint16_t port);
 
     // Connect using TANGO_HOST env var.
-    void connect_from_env();
+    virtual void connect_from_env();
 
-    void disconnect();
+    virtual void disconnect();
 
-    ConnState state() const { return state_; }
-    const std::string& error() const { return error_; }
-    const std::string& host() const { return host_; }
+    virtual ConnState state() const { return state_; }
+    virtual const std::string& error() const { return error_; }
+    virtual const std::string& host() const { return host_; }
 
     // Returns nullptr if not connected.
-    Tango::Database* db() const { return db_.get(); }
+    virtual Tango::Database* db() const { return db_.get(); }
 
 private:
     ConnState state_{ ConnState::Disconnected };

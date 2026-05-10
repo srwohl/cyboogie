@@ -6,6 +6,7 @@
 #include "Theme.hpp"
 #include "controller/JumpService.hpp"
 #include "model/AppState.hpp"
+#include "model/TreeModel.hpp"
 
 namespace tango {
 

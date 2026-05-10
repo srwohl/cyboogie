@@ -1,5 +1,6 @@
 #include "App.hpp"
 
+#include <cstddef>
 #include <GLFW/glfw3.h>
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
@@ -15,9 +16,11 @@
 #include "controller/AdminActions.hpp"
 #include "controller/AsyncDispatcher.hpp"
 #include "db/DbCache.hpp"
+#include "MockTangoDbClient.hpp"
 #include "db/TangoConnection.hpp"
 #include "db/TangoDbClient.hpp"
 #include "model/AppState.hpp"
+#include "model/TabSpec.hpp"
 #include "model/TreeModel.hpp"
 
 namespace tango {
@@ -40,6 +43,22 @@ static void refresh_active_tree(AppState& state, bool bypass_cache) {
     }
 }
 
+class MockTangoConnection : public TangoConnection {
+public:
+    void connect(const std::string&, uint16_t) override {}
+    void connect_from_env() override {}
+    void disconnect() override {}
+
+    ConnState state() const override { return ConnState::Connected; }
+    const std::string& error() const override { return error_; }
+    const std::string& host() const override { return host_; }
+    Tango::Database* db() const override { return nullptr; }
+
+private:
+    std::string host_{ "mock" };
+    std::string error_;
+};
+
 App::App() = default;
 App::~App() { shutdown(); }
 
@@ -49,6 +68,7 @@ bool App::init(int argc, char** argv) {
     // ----------------------------------------------------------------
     std::string cli_host;
     int         cli_port = 0;
+    bool        mock_mode = false;
 
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--host") == 0 && i + 1 < argc) {
@@ -63,6 +83,8 @@ bool App::init(int argc, char** argv) {
             }
         } else if (std::strcmp(argv[i], "--readonly") == 0) {
             // set after state is created
+        } else if (std::strcmp(argv[i], "--mock") == 0) {
+            mock_mode = true;
         }
     }
 
@@ -100,19 +122,24 @@ bool App::init(int argc, char** argv) {
     // ----------------------------------------------------------------
     // App objects
     // ----------------------------------------------------------------
-    conn_       = std::make_unique<TangoConnection>();
-    db_client_  = std::make_unique<TangoDbClient>(*conn_);
+    if (mock_mode) {
+        conn_ = std::make_unique<MockTangoConnection>();
+    } else {
+        conn_ = std::make_unique<TangoConnection>();
+    }
+    if (mock_mode) {
+        db_client_ = std::make_unique<MockTangoDbClient>();
+    } else {
+        db_client_ = std::make_unique<TangoDbClient>(*conn_);
+    }
     dispatcher_ = std::make_unique<AsyncDispatcher>(4);
     db_cache_   = std::make_unique<DbCache>();
     admin_actions_ = std::make_unique<AdminActions>(*db_client_, *dispatcher_);
     state_      = std::make_unique<AppState>();
-    trees_[0] = std::make_unique<TreeModel>(*db_client_, *dispatcher_, *db_cache_, TreeViewKind::Collection);
-    trees_[1] = std::make_unique<TreeModel>(*db_client_, *dispatcher_, *db_cache_, TreeViewKind::Server);
-    trees_[2] = std::make_unique<TreeModel>(*db_client_, *dispatcher_, *db_cache_, TreeViewKind::Device);
-    trees_[3] = std::make_unique<TreeModel>(*db_client_, *dispatcher_, *db_cache_, TreeViewKind::Class);
-    trees_[4] = std::make_unique<TreeModel>(*db_client_, *dispatcher_, *db_cache_, TreeViewKind::Alias);
-    trees_[5] = std::make_unique<TreeModel>(*db_client_, *dispatcher_, *db_cache_, TreeViewKind::AttributeAlias);
-    trees_[6] = std::make_unique<TreeModel>(*db_client_, *dispatcher_, *db_cache_, TreeViewKind::FreeProperty);
+    for (const TabSpec& spec : all_tab_specs()) {
+        trees_[static_cast<std::size_t>(spec.tab)] =
+            std::make_unique<TreeModel>(*db_client_, *dispatcher_, *db_cache_, spec.tab);
+    }
 
     state_->conn         = conn_.get();
     state_->db_client    = db_client_.get();
@@ -134,20 +161,26 @@ bool App::init(int argc, char** argv) {
     // ----------------------------------------------------------------
     // Initial connection
     // ----------------------------------------------------------------
-    if (!cli_host.empty()) {
-        strncpy(state_->connect_host, cli_host.c_str(), sizeof(state_->connect_host) - 1);
-        state_->connect_port = cli_port;
-        conn_->connect(cli_host, static_cast<uint16_t>(cli_port));
+    if (mock_mode) {
+        for (auto& tree : trees_) {
+            if (tree) tree->refresh(true);
+        }
     } else {
-        // Try TANGO_HOST env var
-        conn_->connect_from_env();
-    }
+        if (!cli_host.empty()) {
+            strncpy(state_->connect_host, cli_host.c_str(), sizeof(state_->connect_host) - 1);
+            state_->connect_port = cli_port;
+            conn_->connect(cli_host, static_cast<uint16_t>(cli_port));
+        } else {
+            // Try TANGO_HOST env var
+            conn_->connect_from_env();
+        }
 
-    if (conn_->state() == ConnState::Connected) {
-        refresh_active_tree(*state_, false);
-    } else if (conn_->state() == ConnState::Failed) {
-        // Show connect dialog on startup if auto-connect failed
-        state_->show_connect_dialog = true;
+        if (conn_->state() == ConnState::Connected) {
+            refresh_active_tree(*state_, false);
+        } else if (conn_->state() == ConnState::Failed) {
+            // Show connect dialog on startup if auto-connect failed
+            state_->show_connect_dialog = true;
+        }
     }
 
     return true;
@@ -263,7 +296,7 @@ void App::handle_global_keys() {
 
     // Number keys 1–7: switch tabs
     if (!ImGui::GetIO().WantTextInput) {
-        for (int i = 0; i < 7; ++i) {
+        for (int i = 0; i < kTabCount; ++i) {
             ImGuiKey k = static_cast<ImGuiKey>(static_cast<int>(ImGuiKey_1) + i);
             if (ImGui::IsKeyPressed(k)) {
                 state_->active_tab = i;

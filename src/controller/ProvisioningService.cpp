@@ -8,7 +8,10 @@
 #include <set>
 
 #include "db/TangoDbClient.hpp"
+#include "db/TangoConnection.hpp"
 #include "model/AppState.hpp"
+#include "model/DeviceClassList.hpp"
+#include "model/TreeModel.hpp"
 #include "model/ProvisioningState.hpp"
 
 namespace tango {
@@ -53,86 +56,58 @@ DbResult<std::vector<std::string>> query_classes_from_admin(const std::string& s
 
 std::vector<ProvisioningState::DeviceEntry> parse_device_class_entries(
     const std::vector<std::string>& raw, const std::string& server_instance) {
+    auto parsed = parse_device_class_list(raw, server_instance);
     std::vector<ProvisioningState::DeviceEntry> out;
-
-    // Format A: [device, class, device, class, ...]
-    if (raw.size() >= 2) {
-        for (size_t i = 0; i + 1 < raw.size(); i += 2) {
-            const auto& dev_item = raw[i];
-            const auto& cls_item = raw[i + 1];
-            if (std::count(dev_item.begin(), dev_item.end(), '/') == 2 && !cls_item.empty()) {
-                ProvisioningState::DeviceEntry e;
-                e.device          = dev_item;
-                e.klass           = cls_item;
-                e.server_instance = server_instance;
-                e.label           = e.device + " [" + e.klass + "]";
-                out.push_back(std::move(e));
-            }
-        }
+    out.reserve(parsed.size());
+    for (auto& e : parsed) {
+        ProvisioningState::DeviceEntry de;
+        de.device          = std::move(e.device);
+        de.klass           = std::move(e.class_name);
+        de.server_instance = std::move(e.server_instance);
+        de.label           = de.device + " [" + de.klass + "]";
+        out.push_back(std::move(de));
     }
-
-    // Format B fallback: [class, device, device, class, device, ...]
-    if (out.empty()) {
-        std::string active_class;
-        for (const auto& item : raw) {
-            if (std::count(item.begin(), item.end(), '/') == 2) {
-                if (!active_class.empty()) {
-                    ProvisioningState::DeviceEntry e;
-                    e.device          = item;
-                    e.klass           = active_class;
-                    e.server_instance = server_instance;
-                    e.label           = e.device + " [" + e.klass + "]";
-                    out.push_back(std::move(e));
-                }
-            } else {
-                active_class = item;
-            }
-        }
-    }
-
     return out;
 }
 
-void copy_named_properties(Tango::Database* db, const std::string& from_dev,
-                           const std::string& to_dev) {
-    Tango::DbDatum list = db->get_device_property_list(from_dev, "*");
-    std::vector<std::string> names;
-    list >> names;
-    if (names.empty()) return;
-    Tango::DbData data;
-    for (const auto& n : names) data.push_back(Tango::DbDatum(n));
-    db->get_device_property(from_dev, data);
-    db->put_device_property(to_dev, data);
-}
+enum class PropKind { Named, Attribute, Pipe };
 
-void copy_attribute_properties(Tango::Database* db, const std::string& from_dev,
-                               const std::string& to_dev) {
-    std::vector<std::string> attrs;
-    db->get_device_attribute_list(from_dev, attrs);
-    if (attrs.empty()) return;
-    Tango::DbData data;
-    for (const auto& a : attrs) data.push_back(Tango::DbDatum(a));
-    db->get_device_attribute_property(from_dev, data);
-    db->put_device_attribute_property(to_dev, data);
-}
-
-void copy_pipe_properties(Tango::Database* db, const std::string& from_dev,
-                          const std::string& to_dev) {
+void copy_device_properties(Tango::Database* db, const std::string& from_dev,
+                            const std::string& to_dev, PropKind kind) {
     try {
-        std::vector<std::string> pipes;
-        db->get_device_pipe_list(from_dev, pipes);
-        if (pipes.empty()) return;
         Tango::DbData data;
-        for (const auto& p : pipes) data.push_back(Tango::DbDatum(p));
-        db->get_device_pipe_property(from_dev, data);
-        db->put_device_pipe_property(to_dev, data);
+        if (kind == PropKind::Named) {
+            Tango::DbDatum list = db->get_device_property_list(from_dev, "*");
+            std::vector<std::string> names;
+            list >> names;
+            if (names.empty()) return;
+            for (const auto& n : names) data.push_back(Tango::DbDatum(n));
+            db->get_device_property(from_dev, data);
+            db->put_device_property(to_dev, data);
+        } else if (kind == PropKind::Attribute) {
+            std::vector<std::string> attrs;
+            db->get_device_attribute_list(from_dev, attrs);
+            if (attrs.empty()) return;
+            for (const auto& a : attrs) data.push_back(Tango::DbDatum(a));
+            db->get_device_attribute_property(from_dev, data);
+            db->put_device_attribute_property(to_dev, data);
+        } else {
+            std::vector<std::string> pipes;
+            db->get_device_pipe_list(from_dev, pipes);
+            if (pipes.empty()) return;
+            for (const auto& p : pipes) data.push_back(Tango::DbDatum(p));
+            db->get_device_pipe_property(from_dev, data);
+            db->put_device_pipe_property(to_dev, data);
+        }
     } catch (const Tango::DevFailed& e) {
-        const std::string low = to_lower(e.errors[0].desc.in());
-        // Older Tango stacks may not support pipe DB commands — treat as no-op.
-        if (low.find("dbgetdevicepipelist") != std::string::npos
-            || low.find("pipe") != std::string::npos
-            || low.find("not found") != std::string::npos) {
-            return;
+        if (kind == PropKind::Pipe) {
+            // Older Tango stacks may not support pipe DB commands — treat as no-op.
+            const std::string low = to_lower(e.errors[0].desc.in());
+            if (low.find("dbgetdevicepipelist") != std::string::npos
+                || low.find("pipe") != std::string::npos
+                || low.find("not found") != std::string::npos) {
+                return;
+            }
         }
         throw;
     }
@@ -499,9 +474,9 @@ void ProvisioningService::register_device(AppState& state, ProvisioningState& ps
             }
         }
         if (!clone_source.empty()) {
-            copy_named_properties(state.conn->db(), clone_source, dev);
-            copy_attribute_properties(state.conn->db(), clone_source, dev);
-            copy_pipe_properties(state.conn->db(), clone_source, dev);
+            copy_device_properties(state.conn->db(), clone_source, dev, PropKind::Named);
+            copy_device_properties(state.conn->db(), clone_source, dev, PropKind::Attribute);
+            copy_device_properties(state.conn->db(), clone_source, dev, PropKind::Pipe);
         }
 
         // Post-create verification: confirm device actually landed in the DB

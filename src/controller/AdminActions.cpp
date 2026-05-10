@@ -10,7 +10,9 @@
 
 #include "controller/AsyncDispatcher.hpp"
 #include "db/TangoDbClient.hpp"
+#include "db/TangoConnection.hpp"
 #include "model/AppState.hpp"
+#include "model/OperationLogEntry.hpp"
 
 namespace tango {
 
@@ -102,7 +104,7 @@ void AdminActions::execute_server_action(AppState& state, AdminOperation op,
 
         dispatcher_.post_to_main([&state, result = std::move(result)]() mutable {
             state.admin_action_in_progress = false;
-            AppState::OperationLogEntry log;
+            OperationLogEntry log;
             log.success = result.failures.empty();
             log.title = (result.type == AdminOperation::StartServer)
                 ? "Start server"

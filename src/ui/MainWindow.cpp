@@ -8,17 +8,42 @@
 #include <vector>
 
 #include "BreadcrumbBar.hpp"
+#include "DevicePollingPanel.hpp"
+#include "DiffPanel.hpp"
+#include "PropertyHistoryPanel.hpp"
+#include "PropertyInspector.hpp"
 #include "StatusBar.hpp"
 #include "TreePane.hpp"
 #include "controller/AdminActions.hpp"
 #include "controller/BulkActionPlanner.hpp"
 #include "DeviceSetupPanel.hpp"
+#include "db/TangoConnection.hpp"
 #include "model/AppState.hpp"
+#include "model/NodeCapabilities.hpp"
 #include "model/NodeTypes.hpp"
+#include "model/TreeModel.hpp"
 
 namespace tango {
 
 namespace {
+
+enum class RightPanelKind { Properties, Polling, Events, AttributeConfig, Logging };
+
+RightPanelKind right_panel_kind(const AppState& state) {
+    const TreeModel* tree = state.active_tree();
+    if (!tree || state.focused_node < 0
+        || state.focused_node >= static_cast<int>(tree->nodes().size()))
+        return RightPanelKind::Properties;
+    const auto& node = tree->nodes()[static_cast<size_t>(state.focused_node)];
+    return std::visit([](const auto& n) -> RightPanelKind {
+        using T = std::decay_t<decltype(n)>;
+        if constexpr (std::is_same_v<T, DevicePollingTaskNode>)         return RightPanelKind::Polling;
+        if constexpr (std::is_same_v<T, DeviceEventsTaskNode>)          return RightPanelKind::Events;
+        if constexpr (std::is_same_v<T, DeviceAttributeConfigTaskNode>) return RightPanelKind::AttributeConfig;
+        if constexpr (std::is_same_v<T, DeviceLoggingTaskNode>)         return RightPanelKind::Logging;
+        return RightPanelKind::Properties;
+    }, node.data);
+}
 
 const char* op_label(AdminOperation op) {
     switch (op) {
@@ -27,6 +52,16 @@ const char* op_label(AdminOperation op) {
     case AdminOperation::RestartServer: return "Restart server";
     }
     return "Server action";
+}
+
+NodeCapabilities focused_node_capabilities(const AppState& state) {
+    const TreeModel* tree = state.active_tree();
+    if (!tree || state.focused_node < 0
+        || state.focused_node >= static_cast<int>(tree->nodes().size()))
+        return {};
+    return capabilities_for(
+        tree->nodes()[static_cast<size_t>(state.focused_node)].data,
+        state.read_only);
 }
 
 std::vector<ActionTarget> selected_action_targets(const AppState& state) {
@@ -111,6 +146,14 @@ void MainWindow::render(AppState& state) {
     }
 
     DeviceSetupPanel::render(state);
+
+    // Phase 3.3 modals
+    render_property_history_panel(state);
+    render_export_modal(state);
+
+    // Phase 3.4 modals
+    render_diff_panel(state);
+    render_batch_apply_modal(state);
 
     ImGui::End();
 
@@ -290,63 +333,115 @@ static void render_batch_bar(AppState& state) {
 void MainWindow::render_right_panel(AppState& state) {
     render_batch_bar(state);
 
+    // ── No selection ──────────────────────────────────────────────────────────
     if (state.current_path.empty()) {
         ImGui::Spacing();
         ImGui::Spacing();
-        float w = ImGui::GetContentRegionAvail().x;
-        const char* hint = "Select a node in the tree";
-        float tw = ImGui::CalcTextSize(hint).x;
-        ImGui::SetCursorPosX((w - tw) * 0.5f);
-        ImGui::TextDisabled("%s", hint);
-
-        const char* hint2 = "Ctrl+P to open global jump";
-        float tw2 = ImGui::CalcTextSize(hint2).x;
-        ImGui::SetCursorPosX((w - tw2) * 0.5f);
-        ImGui::TextDisabled("%s", hint2);
+        const float w = ImGui::GetContentRegionAvail().x;
+        auto center_text = [&](const char* t) {
+            ImGui::SetCursorPosX((w - ImGui::CalcTextSize(t).x) * 0.5f);
+            ImGui::TextDisabled("%s", t);
+        };
+        center_text("Select a node in the tree");
+        center_text("Ctrl+P to open global jump");
         return;
     }
 
+    // ── Node header: path + batch membership chip ─────────────────────────────
     ImGui::Text("Selected: %s", state.current_path.c_str());
+
+    const std::string& node_path_id = state.active_tab_state().selected_path;
+    if (!node_path_id.empty()) {
+        const bool in_batch = state.selection_set.contains(node_path_id);
+        if (in_batch) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(1.f, 0.624f, 0.039f, 0.75f));
+            ImGui::SmallButton("  In batch  ");
+            ImGui::PopStyleColor();
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Remove")) state.selection_set.remove(node_path_id);
+        } else {
+            if (ImGui::SmallButton("+ Add to batch")) {
+                const TreeModel* tree = state.active_tree();
+                if (tree && state.focused_node >= 0
+                    && state.focused_node < static_cast<int>(tree->nodes().size())) {
+                    const auto& node = tree->nodes()[static_cast<size_t>(state.focused_node)];
+                    state.selection_set.add(SelectedNode{
+                        state.active_tab, node_path_id, state.current_path, node.data,
+                    });
+                }
+            }
+        }
+    }
+
+    // ── Runtime controls ──────────────────────────────────────────────────────
+    const NodeCapabilities cap = focused_node_capabilities(state);
+    if (cap.can_start || cap.can_stop || cap.can_restart) {
+        const std::vector<ActionTarget> targets = selected_action_targets(state);
+        if (!targets.empty()) {
+            ImGui::Separator();
+            ImGui::TextUnformatted("Runtime control");
+            ImGui::TextDisabled("Collection: %s  Host: %s",
+                                targets.front().collection_name.c_str(),
+                                targets.front().host_name.c_str());
+            if (state.admin_action_in_progress)
+                ImGui::TextDisabled("Admin action in progress...");
+
+            if (state.admin_action_in_progress) ImGui::BeginDisabled();
+            if (ImGui::Button("Start server")) {
+                state.pending_admin_operation   = AdminOperation::StartServer;
+                state.pending_admin_targets     = targets;
+                state.show_admin_confirm_dialog = true;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Stop server")) {
+                state.pending_admin_operation   = AdminOperation::StopServer;
+                state.pending_admin_targets     = targets;
+                state.show_admin_confirm_dialog = true;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Restart server")) {
+                state.pending_admin_operation   = AdminOperation::RestartServer;
+                state.pending_admin_targets     = targets;
+                state.show_admin_confirm_dialog = true;
+            }
+            if (state.admin_action_in_progress) ImGui::EndDisabled();
+        }
+    }
+
     ImGui::Separator();
 
-    std::vector<ActionTarget> targets = selected_action_targets(state);
-    if (!targets.empty()) {
-        ImGui::Text("Runtime control");
-        ImGui::TextDisabled("Collection: %s  Host: %s", targets.front().collection_name.c_str(),
-                            targets.front().host_name.c_str());
-        if (state.admin_action_in_progress) {
-            ImGui::TextDisabled("Admin action in progress...");
-        }
+    // ── Right panel body — fills available height above the op-log footer ────
+    const float op_log_reserved = ImGui::GetFrameHeightWithSpacing() + 4.f;
+    const float prop_h = ImGui::GetContentRegionAvail().y - op_log_reserved;
 
-        const bool disable_actions = state.admin_action_in_progress;
-        if (disable_actions) ImGui::BeginDisabled();
-        if (ImGui::Button("Start server")) {
-            state.pending_admin_operation = AdminOperation::StartServer;
-            state.pending_admin_targets = targets;
-            state.show_admin_confirm_dialog = true;
+    if (prop_h > 40.f) {
+        ImGui::BeginChild("##prop_inspector", { 0.f, prop_h }, false);
+        switch (right_panel_kind(state)) {
+        case RightPanelKind::Polling:
+            render_polling_panel(state);
+            break;
+        case RightPanelKind::Events:
+            ImGui::Spacing();
+            ImGui::TextDisabled("Events panel — coming in Phase 4");
+            break;
+        case RightPanelKind::AttributeConfig:
+            ImGui::Spacing();
+            ImGui::TextDisabled("Attribute config panel — coming in Phase 4");
+            break;
+        case RightPanelKind::Logging:
+            ImGui::Spacing();
+            ImGui::TextDisabled("Logging panel — coming in Phase 4");
+            break;
+        case RightPanelKind::Properties:
+        default:
+            PropertyInspector::render(state);
+            break;
         }
-        ImGui::SameLine();
-        if (ImGui::Button("Stop server")) {
-            state.pending_admin_operation = AdminOperation::StopServer;
-            state.pending_admin_targets = targets;
-            state.show_admin_confirm_dialog = true;
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Restart server")) {
-            state.pending_admin_operation = AdminOperation::RestartServer;
-            state.pending_admin_targets = targets;
-            state.show_admin_confirm_dialog = true;
-        }
-        if (disable_actions) ImGui::EndDisabled();
-        ImGui::Separator();
+        ImGui::EndChild();
     }
 
-    if (ImGui::Button("Open Device Setup...")) {
-        state.show_device_setup_dialog = true;
-    }
-    ImGui::TextDisabled("(property editor coming in Phase 3)");
-
-    if (ImGui::CollapsingHeader("Operation Log", ImGuiTreeNodeFlags_DefaultOpen)) {
+    // ── Operation log ─────────────────────────────────────────────────────────
+    if (ImGui::CollapsingHeader("Operation Log")) {
         if (state.operation_log.empty()) {
             ImGui::TextDisabled("No operations yet");
         } else {
@@ -354,9 +449,8 @@ void MainWindow::render_right_panel(AppState& state) {
                 const auto& entry = state.operation_log[static_cast<size_t>(i)];
                 ImGui::Text("[%s] %s - %s", entry.success ? "OK" : "ERR",
                             entry.title.c_str(), entry.detail.c_str());
-                for (const auto& failure : entry.failures) {
+                for (const auto& failure : entry.failures)
                     ImGui::TextDisabled("  %s", failure.c_str());
-                }
             }
         }
     }

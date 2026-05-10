@@ -79,6 +79,23 @@ struct FreePropertyNameNode {
     std::string property_name;
 };
 
+// Task sub-nodes shown under device nodes (Jive-style panel separation)
+struct DevicePropertiesTaskNode      { std::string device_name; };
+struct DevicePollingTaskNode         { std::string device_name; };
+struct DeviceEventsTaskNode          { std::string device_name; };
+struct DeviceAttributeConfigTaskNode { std::string device_name; };
+struct DeviceLoggingTaskNode         { std::string device_name; };
+struct ClassPropertiesTaskNode       { std::string class_name;  };
+struct ClassAttributeConfigTaskNode  { std::string class_name;  };
+
+// Mirrors Jive's TaskSubDevicePropertyNode: device properties whose DB key
+// starts with sub_prefix + "/". Shown as children of DevicePropertiesTaskNode
+// when the property list contains grouped keys (e.g. "network/timeout").
+struct SubDevicePropertiesTaskNode {
+    std::string device_name;
+    std::string sub_prefix;  // "groupname" (no trailing slash)
+};
+
 // Placeholder node shown while children are loading
 struct LoadingNode {};
 
@@ -86,6 +103,18 @@ struct LoadingNode {};
 struct ErrorNode {
     std::string message;
 };
+
+enum class Tab : int {
+    Collection  = 0,
+    Server      = 1,
+    Device      = 2,
+    Class       = 3,
+    Alias       = 4,
+    AttAlias    = 5,
+    Property    = 6,
+    Count       = 7
+};
+constexpr int kTabCount = static_cast<int>(Tab::Count);
 
 using NodeData = std::variant<
     ServerRootNode,
@@ -108,6 +137,14 @@ using NodeData = std::variant<
     AttributeAliasNode,
     FreePropertyObjectNode,
     FreePropertyNameNode,
+    DevicePropertiesTaskNode,
+    DevicePollingTaskNode,
+    DeviceEventsTaskNode,
+    DeviceAttributeConfigTaskNode,
+    DeviceLoggingTaskNode,
+    ClassPropertiesTaskNode,
+    ClassAttributeConfigTaskNode,
+    SubDevicePropertiesTaskNode,
     LoadingNode,
     ErrorNode
 >;
@@ -137,6 +174,14 @@ inline const char* node_type_name(const NodeData& data) {
             if constexpr (std::is_same_v<T, AttributeAliasNode>) return "AttributeAlias";
             if constexpr (std::is_same_v<T, FreePropertyObjectNode>) return "PropertyObject";
             if constexpr (std::is_same_v<T, FreePropertyNameNode>) return "Property";
+            if constexpr (std::is_same_v<T, DevicePropertiesTaskNode>)      return "DeviceProperties";
+            if constexpr (std::is_same_v<T, DevicePollingTaskNode>)         return "DevicePolling";
+            if constexpr (std::is_same_v<T, DeviceEventsTaskNode>)          return "DeviceEvents";
+            if constexpr (std::is_same_v<T, DeviceAttributeConfigTaskNode>) return "DeviceAttributeConfig";
+            if constexpr (std::is_same_v<T, DeviceLoggingTaskNode>)         return "DeviceLogging";
+            if constexpr (std::is_same_v<T, ClassPropertiesTaskNode>)       return "ClassProperties";
+            if constexpr (std::is_same_v<T, ClassAttributeConfigTaskNode>)  return "ClassAttributeConfig";
+            if constexpr (std::is_same_v<T, SubDevicePropertiesTaskNode>)   return "SubDeviceProperties";
             if constexpr (std::is_same_v<T, LoadingNode>)        return "Loading";
             if constexpr (std::is_same_v<T, ErrorNode>)          return "Error";
             return "Unknown";

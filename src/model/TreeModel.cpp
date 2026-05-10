@@ -12,96 +12,51 @@
 #include "controller/AsyncDispatcher.hpp"
 #include "db/DbCache.hpp"
 #include "db/TangoDbClient.hpp"
+#include "model/DeviceClassList.hpp"
 
 namespace tango {
 
-namespace {
-
-static std::vector<std::string> extract_classes_from_device_class_list(
-    const std::vector<std::string>& raw) {
-    std::vector<std::string> classes;
-    if (raw.size() >= 2) {
-        classes.reserve(raw.size() / 2);
-        for (size_t i = 1; i < raw.size(); i += 2) {
-            const std::string& cls = raw[i];
-            if (cls == "DServer") continue;
-            if (std::find(classes.begin(), classes.end(), cls) == classes.end()) {
-                classes.push_back(cls);
-            }
-        }
-    }
-    if (classes.empty()) {
-        for (const auto& entry : raw) {
-            int slash_count = static_cast<int>(std::count(entry.begin(), entry.end(), '/'));
-            if (slash_count == 2 || entry == "DServer") continue;
-            if (std::find(classes.begin(), classes.end(), entry) == classes.end()) {
-                classes.push_back(entry);
-            }
-        }
-    }
-    return classes;
-}
-
-static std::vector<std::string> extract_devices_for_class_from_device_class_list(
-    const std::vector<std::string>& raw, const std::string& target_class) {
-    std::vector<std::string> devices;
-    if (raw.size() >= 2) {
-        for (size_t i = 0; i + 1 < raw.size(); i += 2) {
-            if (raw[i + 1] == target_class) devices.push_back(raw[i]);
-        }
-    }
-    if (devices.empty()) {
-        bool in_our_class = false;
-        for (const auto& entry : raw) {
-            int slash_count = static_cast<int>(std::count(entry.begin(), entry.end(), '/'));
-            if (slash_count != 2) {
-                in_our_class = (entry == target_class);
-            } else if (in_our_class) {
-                devices.push_back(entry);
-            }
-        }
-    }
-    return devices;
-}
-
-}  // namespace
-
 TreeModel::TreeModel(TangoDbClient& client, AsyncDispatcher& dispatcher, DbCache& cache,
-                     TreeViewKind view_kind)
-    : client_(client), dispatcher_(dispatcher), cache_(cache), view_kind_(view_kind) {
+                     Tab tab)
+    : client_(client), dispatcher_(dispatcher), cache_(cache), tab_(tab) {
     clear();
 }
 
 TreeModel::~TreeModel() = default;
+
+namespace {
+
+NodeData root_node_for_tab(Tab tab) {
+    switch (tab) {
+    case Tab::Collection:
+        return CollectionRootNode{};
+    case Tab::Server:
+        return ServerRootNode{};
+    case Tab::Device:
+        return DeviceRootNode{};
+    case Tab::Class:
+        return ClassRootNode{};
+    case Tab::Alias:
+        return AliasRootNode{};
+    case Tab::AttAlias:
+        return AttributeAliasRootNode{};
+    case Tab::Property:
+        return FreePropertyRootNode{};
+    case Tab::Count:
+        break;
+    }
+    return CollectionRootNode{};
+}
+
+}  // namespace
 
 void TreeModel::clear() {
     nodes_.clear();
     selected_.clear();
     focused_.reset();
 
-    switch (view_kind_) {
-    case TreeViewKind::Collection:
-        alloc_node(CollectionRootNode{}, "Collection", NodeIcon::ServerRoot, -1);
-        break;
-    case TreeViewKind::Server:
-        alloc_node(ServerRootNode{}, "Servers", NodeIcon::ServerRoot, -1);
-        break;
-    case TreeViewKind::Device:
-        alloc_node(DeviceRootNode{}, "Devices", NodeIcon::ServerRoot, -1);
-        break;
-    case TreeViewKind::Class:
-        alloc_node(ClassRootNode{}, "Classes", NodeIcon::ServerRoot, -1);
-        break;
-    case TreeViewKind::Alias:
-        alloc_node(AliasRootNode{}, "Device Aliases", NodeIcon::ServerRoot, -1);
-        break;
-    case TreeViewKind::AttributeAlias:
-        alloc_node(AttributeAliasRootNode{}, "Attribute Aliases", NodeIcon::ServerRoot, -1);
-        break;
-    case TreeViewKind::FreeProperty:
-        alloc_node(FreePropertyRootNode{}, "Free Properties", NodeIcon::ServerRoot, -1);
-        break;
-    }
+    const TabSpec& spec = tab_spec(tab_);
+    alloc_node(root_node_for_tab(tab_), spec.root_label, NodeIcon::ServerRoot, -1);
 }
 
 int TreeModel::alloc_node(NodeData data, std::string display_name, NodeIcon icon, int parent_idx) {
@@ -167,12 +122,35 @@ void TreeModel::dispatch_load(int idx) {
                 async_load_devices_for_class(idx, n.class_name);
             } else if constexpr (std::is_same_v<T, FreePropertyObjectNode>) {
                 async_load_free_property_names(idx, n.object_name);
+            } else if constexpr (std::is_same_v<T, DeviceInServerNode>) {
+                std::string dev = n.device_name;
+                sync_add_device_task_nodes(idx, std::move(dev));
+            } else if constexpr (std::is_same_v<T, DeviceMemberNode>) {
+                std::string dev = n.full_name();
+                sync_add_device_task_nodes(idx, std::move(dev));
+            } else if constexpr (std::is_same_v<T, DeviceInClassNode>) {
+                std::string dev = n.device_name;
+                sync_add_device_task_nodes(idx, std::move(dev));
+            } else if constexpr (std::is_same_v<T, DeviceAliasNode>) {
+                std::string dev = n.device_name;
+                sync_add_device_task_nodes(idx, std::move(dev));
             } else {
                 node.children_loaded = true;
                 node.is_loading = false;
             }
         },
         node.data);
+}
+
+void TreeModel::sync_add_device_task_nodes(int parent_idx, std::string device_name) {
+    alloc_node(DevicePropertiesTaskNode{device_name},      "Properties",     NodeIcon::Device, parent_idx);
+    alloc_node(DevicePollingTaskNode{device_name},         "Polling",        NodeIcon::Device, parent_idx);
+    alloc_node(DeviceEventsTaskNode{device_name},          "Events",         NodeIcon::Device, parent_idx);
+    alloc_node(DeviceAttributeConfigTaskNode{device_name}, "Attribute config", NodeIcon::Device, parent_idx);
+    alloc_node(DeviceLoggingTaskNode{device_name},         "Logging",        NodeIcon::Device, parent_idx);
+    // Access parent by index after all emplace_backs (references may have been invalidated).
+    nodes_[static_cast<size_t>(parent_idx)].children_loaded = true;
+    nodes_[static_cast<size_t>(parent_idx)].is_loading = false;
 }
 
 void TreeModel::set_filter(std::string_view filter) { filter_ = filter; }
@@ -265,6 +243,13 @@ std::string TreeModel::stable_node_path_id(int idx) const {
             else if constexpr (std::is_same_v<T, AttributeAliasNode>) return "att_alias:" + n.alias;
             else if constexpr (std::is_same_v<T, FreePropertyObjectNode>) return "object:" + n.object_name;
             else if constexpr (std::is_same_v<T, FreePropertyNameNode>) return "property:" + n.object_name + "/" + n.property_name;
+            else if constexpr (std::is_same_v<T, DevicePropertiesTaskNode>)      return "device_props:" + n.device_name;
+            else if constexpr (std::is_same_v<T, DevicePollingTaskNode>)         return "device_polling:" + n.device_name;
+            else if constexpr (std::is_same_v<T, DeviceEventsTaskNode>)          return "device_events:" + n.device_name;
+            else if constexpr (std::is_same_v<T, DeviceAttributeConfigTaskNode>) return "device_attconf:" + n.device_name;
+            else if constexpr (std::is_same_v<T, DeviceLoggingTaskNode>)         return "device_logging:" + n.device_name;
+            else if constexpr (std::is_same_v<T, ClassPropertiesTaskNode>)       return "class_props:" + n.class_name;
+            else if constexpr (std::is_same_v<T, ClassAttributeConfigTaskNode>)  return "class_attconf:" + n.class_name;
             else if constexpr (std::is_same_v<T, ErrorNode>) return "error:" + n.message;
             else return display_path(idx);
         },
@@ -374,25 +359,27 @@ void TreeModel::async_load_list(int parent_idx, std::string cache_key, std::chro
 }
 
 void TreeModel::async_load_root() {
-    switch (view_kind_) {
-    case TreeViewKind::Collection:
-    case TreeViewKind::Server:
+    switch (tab_) {
+    case Tab::Collection:
+    case Tab::Server:
         async_load_servers(0);
         break;
-    case TreeViewKind::Device:
+    case Tab::Device:
         async_load_domains(0);
         break;
-    case TreeViewKind::Class:
+    case Tab::Class:
         async_load_class_names(0);
         break;
-    case TreeViewKind::Alias:
+    case Tab::Alias:
         async_load_device_aliases(0);
         break;
-    case TreeViewKind::AttributeAlias:
+    case Tab::AttAlias:
         async_load_attribute_aliases(0);
         break;
-    case TreeViewKind::FreeProperty:
+    case Tab::Property:
         async_load_free_property_objects(0);
+        break;
+    case Tab::Count:
         break;
     }
 }
@@ -447,7 +434,7 @@ void TreeModel::async_load_classes(int parent_idx, std::string server_instance) 
                 cache_.put_list(key, raw, std::chrono::seconds(30));
             }
 
-            auto classes = extract_classes_from_device_class_list(raw);
+            auto classes = classes_from_device_class_list(raw);
             std::sort(classes.begin(), classes.end());
             for (const auto& cls : classes)
                 lr.new_nodes.push_back({ .data = ClassInServerNode{server_instance, cls},
@@ -481,7 +468,7 @@ void TreeModel::async_load_devices_in_server_class(int parent_idx, std::string s
             cache_.put_list(key, raw, std::chrono::seconds(30));
         }
 
-        auto devices = extract_devices_for_class_from_device_class_list(raw, class_name);
+        auto devices = devices_for_class(raw, class_name);
         std::sort(devices.begin(), devices.end());
         for (const auto& device : devices)
             lr.new_nodes.push_back({ .data = DeviceInServerNode{device, server_instance, class_name},
@@ -561,7 +548,7 @@ void TreeModel::async_load_class_names(int parent_idx) {
                 for (const auto& instance : std::get<std::vector<std::string>>(instances_result)) {
                     auto raw_result = client_.get_device_class_list(server + "/" + instance);
                     if (std::holds_alternative<DbError>(raw_result)) continue;
-                    for (const auto& cls : extract_classes_from_device_class_list(
+                    for (const auto& cls : classes_from_device_class_list(
                              std::get<std::vector<std::string>>(raw_result)))
                         class_set[cls] = true;
                 }
@@ -604,7 +591,7 @@ void TreeModel::async_load_devices_for_class(int parent_idx, std::string class_n
                 for (const auto& instance : std::get<std::vector<std::string>>(instances_result)) {
                     auto raw_result = client_.get_device_class_list(server + "/" + instance);
                     if (std::holds_alternative<DbError>(raw_result)) continue;
-                    for (const auto& device : extract_devices_for_class_from_device_class_list(
+                    for (const auto& device : devices_for_class(
                              std::get<std::vector<std::string>>(raw_result), class_name))
                         device_set[device] = true;
                 }

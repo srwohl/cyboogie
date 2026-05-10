@@ -55,6 +55,7 @@ add_library(imgui STATIC
     ${imgui_SOURCE_DIR}/imgui_draw.cpp
     ${imgui_SOURCE_DIR}/imgui_tables.cpp
     ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+    ${imgui_SOURCE_DIR}/misc/cpp/imgui_stdlib.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp
 )
@@ -76,12 +77,19 @@ add_library(tango_core STATIC
     src/controller/NodeLocator.cpp
     src/controller/ProvisioningService.cpp
     src/db/DbCache.cpp
+    src/db/ResFileIO.cpp
     src/db/TangoConnection.cpp
     src/db/TangoDbClient.cpp
+    tests/mock/MockTangoDbClient.cpp
+    src/model/DeviceClassList.cpp
+    src/model/TabSpec.cpp
     src/model/TreeModel.cpp
     src/model/NavHistory.cpp
+    src/model/PropertyLoader.cpp
+    src/model/NodeCapabilities.cpp
+    src/model/AppState.cpp
 )
-target_include_directories(tango_core PUBLIC src)
+target_include_directories(tango_core PUBLIC src tests/mock)
 target_link_libraries(tango_core PUBLIC
     PkgConfig::Tango
     spdlog::spdlog
@@ -98,12 +106,18 @@ add_executable(boogie
     src/main.cpp
     src/ui/App.cpp
     src/ui/MainWindow.cpp
+    src/ui/PropertyApply.cpp
+    src/ui/PropertyEditRow.cpp
+    src/ui/PropertyInspector.cpp
+    src/ui/DiffPanel.cpp
     src/ui/TreePane.cpp
     src/ui/TreeView.cpp
     src/ui/StatusBar.cpp
     src/ui/BreadcrumbBar.cpp
     src/ui/Theme.cpp
     src/ui/DeviceSetupPanel.cpp
+    src/ui/DevicePollingPanel.cpp
+    src/ui/PropertyHistoryPanel.cpp
 )
 target_link_libraries(boogie PRIVATE
     tango_core

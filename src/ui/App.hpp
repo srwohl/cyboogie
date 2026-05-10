@@ -3,6 +3,8 @@
 #include <memory>
 #include <string>
 
+#include "model/NodeTypes.hpp"
+
 struct GLFWwindow;
 
 namespace tango {
@@ -39,7 +41,7 @@ private:
     std::unique_ptr<AsyncDispatcher> dispatcher_;
     std::unique_ptr<DbCache>         db_cache_;
     std::unique_ptr<AdminActions>    admin_actions_;
-    std::array<std::unique_ptr<TreeModel>, 7> trees_;
+    std::array<std::unique_ptr<TreeModel>, kTabCount> trees_;
     std::unique_ptr<AppState>        state_;
 };
 
