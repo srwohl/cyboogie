@@ -14,7 +14,7 @@ TEST_CASE("NavHistory basic back/forward", "[nav]") {
     }
 
     SECTION("single entry — no back") {
-        h.push({ 1, 10, "Server > Foo" });
+        h.push({ 1, "Server > Foo" });
         CHECK_FALSE(h.can_go_back());
         CHECK_FALSE(h.can_go_forward());
         REQUIRE(h.current() != nullptr);
@@ -22,8 +22,8 @@ TEST_CASE("NavHistory basic back/forward", "[nav]") {
     }
 
     SECTION("two entries — can go back") {
-        h.push({ 1, 10, "A" });
-        h.push({ 1, 20, "B" });
+        h.push({ 1, "A" });
+        h.push({ 1, "B" });
         CHECK(h.can_go_back());
         CHECK_FALSE(h.can_go_forward());
 
@@ -34,10 +34,10 @@ TEST_CASE("NavHistory basic back/forward", "[nav]") {
     }
 
     SECTION("forward history dropped on new push") {
-        h.push({ 1, 10, "A" });
-        h.push({ 1, 20, "B" });
+        h.push({ 1, "A" });
+        h.push({ 1, "B" });
         h.go_back();
-        h.push({ 1, 30, "C" });
+        h.push({ 1, "C" });
         CHECK_FALSE(h.can_go_forward());
         REQUIRE(h.current() != nullptr);
         CHECK(h.current()->display_path == "C");

@@ -5,8 +5,12 @@
 
 #include <cstdlib>
 #include <algorithm>
+#include <cctype>
 #include <cstring>
+#include <optional>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include "DiffPanel.hpp"
 #include "PropertyApply.hpp"
@@ -16,8 +20,8 @@
 #include "model/DirtyPropRow.hpp"
 #include "model/OperationLogEntry.hpp"
 #include "model/PropertyInspectorState.hpp"
+#include "model/NodeTraits.hpp"
 #include "model/NodeCapabilities.hpp"
-#include "model/NodeTypes.hpp"
 #include "model/PropertyLoader.hpp"
 #include "model/PropertySet.hpp"
 #include "model/TangoPropertyFilter.hpp"
@@ -34,6 +38,56 @@ static bool external_editor_available() {
     if (visual && visual[0] != '\0') return true;
     const char* editor = std::getenv("EDITOR");
     return editor && editor[0] != '\0';
+}
+
+static std::vector<std::string> split_lines(std::string_view text) {
+    std::vector<std::string> lines;
+    size_t start = 0;
+    while (start <= text.size()) {
+        const size_t end = text.find('\n', start);
+        const auto piece = text.substr(start, end == std::string_view::npos ? text.size() - start
+                                                                            : end - start);
+        if (!piece.empty())
+            lines.emplace_back(piece);
+        if (end == std::string_view::npos) break;
+        start = end + 1;
+    }
+    return lines;
+}
+
+static std::string trim(std::string_view text) {
+    size_t start = 0;
+    while (start < text.size() && std::isspace(static_cast<unsigned char>(text[start])) != 0)
+        ++start;
+    size_t end = text.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(text[end - 1])) != 0)
+        --end;
+    return std::string(text.substr(start, end - start));
+}
+
+static std::string polling_block_title(const std::string& block) {
+    const auto lines = split_lines(block);
+    if (lines.empty()) return "Polling entry";
+    const auto pos = lines.front().find('=');
+    if (pos == std::string::npos) return lines.front();
+    return trim(std::string_view{ lines.front() }.substr(pos + 1));
+}
+
+static std::string lower_copy(std::string_view text) {
+    std::string out{ text };
+    std::transform(out.begin(), out.end(), out.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return out;
+}
+
+static bool polling_block_matches(const std::string& block,
+                                  const std::string& title,
+                                  std::string_view filter_lower) {
+    if (filter_lower.empty()) return true;
+    const std::string block_lower = lower_copy(block);
+    const std::string title_lower = lower_copy(title);
+    return block_lower.find(filter_lower) != std::string::npos
+        || title_lower.find(filter_lower) != std::string::npos;
 }
 
 // ─── Value-cell rendering (view mode) ────────────────────────────────────────
@@ -142,34 +196,38 @@ static void draw_dirty_strip(float row_h) {
 
 // ─── Async load ───────────────────────────────────────────────────────────────
 
-void PropertyInspector::trigger_load(AppState& state) {
+void trigger_property_inspector_load(AppState& state) {
     auto& pi = state.property_inspector;
-    pi.loaded_for_path = state.current_path;
+    pi.load.loaded_for_path = state.current_path;
 
-    const TreeModel* tree = state.active_tree();
-    if (!tree || state.focused_node < 0
-        || state.focused_node >= static_cast<int>(tree->nodes().size())) {
-        pi.loading      = false;
+    const TreeNode* node = state.focused_tree_node();
+    if (!node) {
+        pi.load.loading = false;
+        pi.load.loaded  = false;
+        pi.load.error.clear();
         pi.property_set = {};
         pi.loader       = std::nullopt;
         return;
     }
 
-    const auto& node   = tree->nodes()[static_cast<size_t>(state.focused_node)];
-    auto        loader = resolve_property_loader(node.data);
+    auto loader = resolve_property_loader(node->data);
 
     if (!loader) {
-        pi.loading      = false;
+        pi.load.loading = false;
+        pi.load.loaded  = false;
+        pi.load.error.clear();
         pi.property_set = {};
         pi.loader       = std::nullopt;
         return;
     }
 
-    pi.loading = true;
+    pi.load.loading = true;
+    pi.load.loaded  = false;
+    pi.load.error.clear();
     pi.loader  = loader;
-    ++pi.request_token;
+    ++pi.load.request_token;
 
-    const uint64_t        token  = pi.request_token;
+    const uint64_t        token  = pi.load.request_token;
     TangoDbClient*        db     = state.db_client;
     AsyncDispatcher*      disp   = state.dispatcher;
     const TangoPropertyFilter filt{ state.show_system_props };
@@ -177,31 +235,103 @@ void PropertyInspector::trigger_load(AppState& state) {
     disp->submit([db, disp, &pi, token, ldr = *loader, filt]() mutable {
         auto result = load_properties(ldr, *db, filt);
         disp->post_to_main([&pi, token, r = std::move(result)]() mutable {
-            if (pi.request_token != token) return;
-            pi.loading      = false;
+            if (pi.load.request_token != token) return;
+            pi.load.loading = false;
+            pi.load.loaded  = true;
             pi.property_set = std::move(r);
             sync_dirty_rows(pi);  // reset edit state from fresh data
         });
     });
 }
 
+static void trigger_device_summary_load(AppState& state) {
+    auto& pi = state.property_inspector;
+    auto& ds = pi.device_summary;
+    if (ds.load.loaded_for_path != state.current_path)
+        ds.polling_filter[0] = '\0';
+    ds.load.loaded_for_path = state.current_path;
+
+    const TreeNode* node = state.focused_tree_node();
+    if (!node) {
+        ds.load.loading = false;
+        ds.load.loaded  = false;
+        ds.load.error.clear();
+        ds = {};
+        return;
+    }
+
+    const auto target = device_runtime_target_for(node->data);
+    if (!target) {
+        ds.load.loading = false;
+        ds.load.loaded  = false;
+        ds.load.error.clear();
+        ds = {};
+        return;
+    }
+
+    ds.load.loading = true;
+    ds.load.loaded  = false;
+    ds.load.error.clear();
+    ds.error.clear();
+    ds.device_name      = target->device_name;
+    ds.server_instance  = target->server_instance;
+    ds.class_name       = target->class_name;
+    ++ds.load.request_token;
+
+    const uint64_t token = ds.load.request_token;
+    TangoDbClient* db    = state.db_client;
+    AsyncDispatcher* disp = state.dispatcher;
+
+    disp->submit([db, disp, &ds, token, target = *target]() mutable {
+        auto summary_res = db->get_live_device_summary(target.device_name);
+
+        disp->post_to_main([&ds, token, summary_res = std::move(summary_res)]() mutable {
+            if (ds.load.request_token != token) return;
+            ds.load.loading = false;
+            if (std::holds_alternative<DbError>(summary_res)) {
+                ds.load.loaded = false;
+                ds.error = std::get<DbError>(summary_res).message;
+                return;
+            }
+
+            const auto& summary = std::get<TangoDbClient::LiveDeviceSummary>(summary_res);
+            ds.load.loaded      = true;
+            ds.device_name      = summary.device_name;
+            ds.class_name       = summary.class_name;
+            ds.server_instance  = summary.server_instance;
+            ds.db_host          = summary.db_host;
+            ds.server_host      = summary.server_host;
+            ds.dev_type         = summary.dev_type;
+            ds.doc_url          = summary.doc_url;
+            ds.state_name       = summary.state_name;
+            ds.status_text      = summary.status_text;
+            ds.started_date     = summary.started_date;
+            ds.stopped_date     = summary.stopped_date;
+            ds.server_version   = summary.server_version;
+            ds.pid              = summary.pid;
+            ds.ping_us          = summary.ping_us;
+            ds.exported         = summary.exported;
+            ds.polling_status   = summary.polling_status;
+        });
+    });
+}
+
 // ─── Main render ──────────────────────────────────────────────────────────────
 
-void PropertyInspector::render(AppState& state) {
+void render_property_inspector(AppState& state) {
     auto& pi = state.property_inspector;
 
-    if (!pi.loading && pi.loaded_for_path != state.current_path)
-        trigger_load(state);
+    if (!pi.load.loading && pi.load.loaded_for_path != state.current_path)
+        trigger_property_inspector_load(state);
+    if (!pi.device_summary.load.loading
+        && pi.device_summary.load.loaded_for_path != state.current_path)
+        trigger_device_summary_load(state);
 
     // ── Capabilities ──────────────────────────────────────────────────────────
     NodeCapabilities cap;
     {
-        const TreeModel* tree = state.active_tree();
-        if (tree && state.focused_node >= 0
-            && state.focused_node < static_cast<int>(tree->nodes().size()))
-            cap = capabilities_for(
-                tree->nodes()[static_cast<size_t>(state.focused_node)].data,
-                state.read_only);
+        if (const TreeNode* node = state.focused_tree_node())
+            cap = capabilities_for(node->data, state.read_only);
     }
 
     // ── Ctrl+S: apply all dirty ───────────────────────────────────────────────
@@ -209,6 +339,147 @@ void PropertyInspector::render(AppState& state) {
     if (cap.can_edit_props && !io.WantCaptureKeyboard
         && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false))
         apply_all_dirty(state);
+
+    // ── Device summary ───────────────────────────────────────────────────────
+    auto& ds = pi.device_summary;
+    if (ds.load.loading) {
+        ImGui::TextDisabled("Loading device info...");
+        ImGui::Spacing();
+    } else if (!ds.error.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, theme::err);
+        ImGui::TextWrapped("Device summary unavailable: %s", ds.error.c_str());
+        ImGui::PopStyleColor();
+        ImGui::Spacing();
+    } else if (ds.load.loaded && !ds.device_name.empty()) {
+        ImGui::TextUnformatted("Device Info");
+        if (ImGui::BeginTable("##device_summary", 2,
+                              ImGuiTableFlags_SizingStretchProp
+                              | ImGuiTableFlags_BordersInnerV)) {
+            ImGui::TableSetupColumn("##label", ImGuiTableColumnFlags_WidthFixed, 120.f);
+            ImGui::TableSetupColumn("##value", ImGuiTableColumnFlags_WidthStretch);
+
+            auto row = [&](const char* label, const std::string& value) {
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                ImGui::TextDisabled("%s", label);
+                ImGui::TableSetColumnIndex(1);
+                ImGui::TextUnformatted(value.empty() ? "—" : value.c_str());
+            };
+            auto row_num = [&](const char* label, long value, long empty_sentinel = -1) {
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                ImGui::TextDisabled("%s", label);
+                ImGui::TableSetColumnIndex(1);
+                if (value == empty_sentinel) ImGui::TextUnformatted("—");
+                else ImGui::Text("%ld", value);
+            };
+
+            row("Device", ds.device_name);
+            row("Class", ds.class_name);
+            row("Server", ds.server_instance);
+            row("DB Host", ds.db_host);
+            row("Server Host", ds.server_host);
+            row("Type", ds.dev_type);
+            row_num("Server Version", ds.server_version, 0);
+            row_num("Server PID", ds.pid);
+            row("Exported", ds.exported ? "true" : "false");
+            row("Last Exported", ds.started_date);
+            row("Last Unexported", ds.stopped_date);
+            row("State", ds.state_name);
+            if (ds.ping_us >= 0) {
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                ImGui::TextDisabled("Ping");
+                ImGui::TableSetColumnIndex(1);
+                ImGui::Text("%d us", ds.ping_us);
+            } else {
+                row("Ping", {});
+            }
+            ImGui::EndTable();
+        }
+
+        if (!ds.status_text.empty()) {
+            ImGui::Spacing();
+            ImGui::TextDisabled("Status");
+            ImGui::PushTextWrapPos();
+            ImGui::TextUnformatted(ds.status_text.c_str());
+            ImGui::PopTextWrapPos();
+        }
+        if (!ds.doc_url.empty()) {
+            ImGui::TextDisabled("%s", ds.doc_url.c_str());
+        }
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::TextUnformatted("Polling Status");
+        if (ds.polling_status.empty()) {
+            ImGui::TextDisabled("No live polling entries");
+        } else {
+            ImGui::SetNextItemWidth(220.f);
+            ImGui::InputText("##polling_filter", ds.polling_filter, sizeof(ds.polling_filter),
+                             ImGuiInputTextFlags_EscapeClearsAll);
+            ImGui::SameLine();
+            ImGui::TextDisabled("Filter");
+            ImGui::SameLine();
+            const bool expand_all = ImGui::SmallButton("Expand all");
+            ImGui::SameLine();
+            const bool collapse_all = ImGui::SmallButton("Collapse all");
+
+            std::vector<size_t> visible_blocks;
+            visible_blocks.reserve(ds.polling_status.size());
+            const std::string filter_lower = lower_copy(ds.polling_filter);
+            size_t total_lines = 0;
+
+            for (size_t i = 0; i < ds.polling_status.size(); ++i) {
+                const auto& block = ds.polling_status[i];
+                std::string title = polling_block_title(block);
+                if (title.empty()) title = "Polling entry " + std::to_string(i + 1);
+                if (!polling_block_matches(block, title, filter_lower)) continue;
+                visible_blocks.push_back(i);
+                total_lines += split_lines(block).size();
+            }
+
+            const bool dense_view = ds.polling_status.size() > 4 || total_lines > 18;
+            ImGui::TextDisabled("%zu / %zu entries", visible_blocks.size(), ds.polling_status.size());
+
+            if (visible_blocks.empty()) {
+                ImGui::TextDisabled("No polling entries match the current filter");
+            }
+
+            for (size_t visible_idx = 0; visible_idx < visible_blocks.size(); ++visible_idx) {
+                const size_t i = visible_blocks[visible_idx];
+                const auto& block = ds.polling_status[i];
+                const auto lines = split_lines(block);
+                std::string title = polling_block_title(block);
+                if (title.empty()) title = "Polling entry " + std::to_string(i + 1);
+
+                if (expand_all) {
+                    ImGui::SetNextItemOpen(true, ImGuiCond_Always);
+                } else if (collapse_all) {
+                    ImGui::SetNextItemOpen(false, ImGuiCond_Always);
+                } else if (!filter_lower.empty()) {
+                    ImGui::SetNextItemOpen(true, ImGuiCond_Appearing);
+                }
+
+                ImGui::PushID(static_cast<int>(i));
+                ImGuiTreeNodeFlags flags = dense_view ? ImGuiTreeNodeFlags_None
+                                                      : ImGuiTreeNodeFlags_DefaultOpen;
+                if (ImGui::TreeNodeEx(title.c_str(), flags)) {
+                    for (size_t line_idx = 0; line_idx < lines.size(); ++line_idx) {
+                        const std::string& line = lines[line_idx];
+                        if (line_idx == 0) {
+                            ImGui::TextDisabled("%s", line.c_str());
+                        } else {
+                            ImGui::BulletText("%s", line.c_str());
+                        }
+                    }
+                    ImGui::TreePop();
+                }
+                ImGui::PopID();
+            }
+        }
+        ImGui::Spacing();
+    }
 
     // ── Filter bar ────────────────────────────────────────────────────────────
     if (pi.focus_filter) {
@@ -225,7 +496,7 @@ void PropertyInspector::render(AppState& state) {
         pi.focus_filter = true;
 
     // ── Early-out states ──────────────────────────────────────────────────────
-    if (pi.loading) {
+    if (pi.load.loading) {
         ImGui::Spacing();
         ImGui::TextDisabled("Loading properties...");
         return;
@@ -248,9 +519,7 @@ void PropertyInspector::render(AppState& state) {
 
     // ── Filter ────────────────────────────────────────────────────────────────
     const std::string_view filter_sv{ pi.filter };
-    std::string filter_lower{ filter_sv };
-    std::transform(filter_lower.begin(), filter_lower.end(), filter_lower.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::string filter_lower = lower_copy(filter_sv);
 
     // visible_indices: indices into ps.entries / dirty_rows (skip deleted rows)
     std::vector<int> visible_indices;
@@ -368,18 +637,11 @@ void PropertyInspector::render(AppState& state) {
         && n_dirty > 0 && pi.loader) {
         // Count how many selection_set items share the same property kind
         int n_targets = 0;
-        const auto kind = pi.loader->kind;
         for (const auto& item : state.selection_set.items()) {
-            const bool is_device = std::holds_alternative<DeviceInServerNode>(item.data)
-                                || std::holds_alternative<DeviceMemberNode>(item.data)
-                                || std::holds_alternative<DeviceInClassNode>(item.data);
-            const bool is_class  = std::holds_alternative<ClassNameNode>(item.data)
-                                || std::holds_alternative<ClassInServerNode>(item.data);
-            const bool is_obj    = std::holds_alternative<FreePropertyObjectNode>(item.data);
-            if ((kind == PropertyLoader::Kind::Device
-                 || kind == PropertyLoader::Kind::SubDevice) && is_device) ++n_targets;
-            else if (kind == PropertyLoader::Kind::Class && is_class)      ++n_targets;
-            else if (kind == PropertyLoader::Kind::Object && is_obj)        ++n_targets;
+            const auto surface = property_surface_for(item.data);
+            if (!surface || !surface->batchable) continue;
+            if (!property_surface_matches_loader(*surface, pi.loader->kind)) continue;
+            ++n_targets;
         }
         if (n_targets > 0) {
             ImGui::SameLine();
@@ -389,24 +651,10 @@ void PropertyInspector::render(AppState& state) {
                 // Populate batch targets from selection_set
                 pi.batch_targets.clear();
                 for (const auto& item : state.selection_set.items()) {
-                    std::string owner;
-                    std::visit([&](const auto& n) {
-                        using T = std::decay_t<decltype(n)>;
-                        if constexpr (std::is_same_v<T, DeviceInServerNode>)
-                            owner = n.device_name;
-                        else if constexpr (std::is_same_v<T, DeviceMemberNode>)
-                            owner = n.full_name();
-                        else if constexpr (std::is_same_v<T, DeviceInClassNode>)
-                            owner = n.device_name;
-                        else if constexpr (std::is_same_v<T, ClassNameNode>)
-                            owner = n.class_name;
-                        else if constexpr (std::is_same_v<T, ClassInServerNode>)
-                            owner = n.class_name;
-                        else if constexpr (std::is_same_v<T, FreePropertyObjectNode>)
-                            owner = n.object_name;
-                    }, item.data);
-                    if (!owner.empty())
-                        pi.batch_targets.emplace_back(owner, true);
+                    const auto surface = property_surface_for(item.data);
+                    if (!surface || !surface->batchable) continue;
+                    if (!property_surface_matches_loader(*surface, pi.loader->kind)) continue;
+                    pi.batch_targets.emplace_back(surface->owner, true);
                 }
                 pi.batch_apply_open        = true;
                 pi.batch_apply_just_opened = true;
@@ -824,16 +1072,20 @@ void render_batch_apply_modal(AppState& state) {
 
         pi.batch_apply_in_progress = true;
         pi.batch_apply_error.clear();
+        show_progress(state.progress, "Batch apply",
+                      "0 / " + std::to_string(target_names.size()) + " targets", 0);
 
         const PropertyLoader base_ldr = *pi.loader;
         auto* db   = state.db_client;
         auto* disp = state.dispatcher;
 
         disp->submit([db, disp, &pi, &op_log = state.operation_log,
-                      base_ldr, target_names, to_write, to_delete]() mutable {
+                      &state, base_ldr, target_names, to_write, to_delete]() mutable {
             std::vector<std::string> failures;
+            const int total = static_cast<int>(target_names.size());
 
-            for (const auto& owner : target_names) {
+            for (int idx = 0; idx < total; ++idx) {
+                const auto& owner = target_names[static_cast<size_t>(idx)];
                 PropertyLoader ldr = base_ldr;
                 ldr.owner = owner;
                 std::string err;
@@ -867,11 +1119,21 @@ void render_batch_apply_modal(AppState& state) {
 
                 if (!err.empty())
                     failures.push_back(owner + ": " + err);
+
+                const int done = idx + 1;
+                disp->post_to_main([&state, owner, done, total]() mutable {
+                    if (!state.progress.active) return;
+                    update_progress(state.progress,
+                                    owner + " (" + std::to_string(done) + "/"
+                                        + std::to_string(total) + ")",
+                                    total > 0 ? (done * 100) / total : 100);
+                });
             }
 
-            disp->post_to_main([&pi, &op_log, target_names,
+            disp->post_to_main([&pi, &op_log, &state, target_names,
                                  failures = std::move(failures)]() mutable {
                 pi.batch_apply_in_progress = false;
+                hide_progress(state.progress);
                 const int n_ok = static_cast<int>(target_names.size())
                                - static_cast<int>(failures.size());
                 OperationLogEntry entry;

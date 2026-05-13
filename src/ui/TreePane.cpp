@@ -20,22 +20,21 @@ void reveal_pending_path(TreeModel& tree, AppState& state) {
     if (tab.reveal_path_ids.empty()) return;
 
     for (const auto& path_id : tab.reveal_path_ids) {
-        auto node_idx = tree.find_by_stable_path_id(path_id);
-        if (!node_idx) {
+        const TreeNode* node = tree.node(path_id);
+        if (!node) {
             break;
         }
 
         if (path_id != tab.reveal_path_ids.back()) {
             tab.expanded_paths.insert(path_id);
-            tree.expand(*node_idx);
+            tree.expand(node->index);
             continue;
         }
 
-        tree.set_selected(*node_idx);
-        state.focused_node = *node_idx;
-        state.current_path = tree.display_path(*node_idx);
-        tab.selected_path = tree.stable_node_path_id(*node_idx);
-        tab.selected_paths = { tab.selected_path };
+        tree.set_selected(node->index);
+        state.focused_node = node->index;
+        state.current_path = node->display_path;
+        tab.selected_path = node->stable_path_id;
         tab.reveal_path_ids.clear();
         state.capture_active_tree_selection();
     }
@@ -45,19 +44,18 @@ void restore_selected_paths(TreeModel& tree, AppState& state) {
     auto& tab = state.active_tab_state();
     if (tab.selected_path.empty()) return;
 
-    auto idx = tree.find_by_stable_path_id(tab.selected_path);
-    if (!idx) return;
+    const TreeNode* node = tree.node(tab.selected_path);
+    if (!node) return;
 
-    tree.set_selected(*idx);
-    state.focused_node = *idx;
-    state.current_path = tree.display_path(*idx);
-    tab.selected_path = tree.stable_node_path_id(*idx);
-    tab.selected_paths = { tab.selected_path };
+    tree.set_selected(node->index);
+    state.focused_node = node->index;
+    state.current_path = node->display_path;
+    tab.selected_path = node->stable_path_id;
 }
 
 }  // namespace
 
-void TreePane::render(AppState& state) {
+void render_tree_pane(AppState& state) {
     const int previous_tab = state.active_tab;
 
     if (TreeModel* active_tree = state.active_tree()) {
@@ -86,8 +84,8 @@ void TreePane::render(AppState& state) {
 
         if (TreeModel* active_tree = state.active_tree()) {
             active_tree->set_filter(state.active_tab_state().filter_text);
-            const auto& nodes = active_tree->nodes();
-            if (nodes.size() <= 1 && !nodes.empty() && !nodes[0].is_loading)
+            if (const TreeNode* root = active_tree->node(0);
+                root && !root->is_loading && root->children.empty())
                 active_tree->refresh(false);
         }
     }
@@ -145,21 +143,20 @@ void TreePane::render(AppState& state) {
                       ImGuiWindowFlags_HorizontalScrollbar);
 
     if (TreeModel* active_tree = state.active_tree()) {
-        const auto& nodes = active_tree->nodes();
-        if (nodes.size() <= 1 && !nodes.empty() && !nodes[0].is_loading)
+        if (const TreeNode* root = active_tree->node(0);
+            root && !root->is_loading && root->children.empty())
             active_tree->refresh(false);
 
         const auto& selected_path = state.active_tab_state().selected_path;
         reveal_pending_path(*active_tree, state);
         if (!selected_path.empty()) {
-            auto focused_path = (state.focused_node >= 0)
-                ? active_tree->stable_node_path_id(state.focused_node)
-                : std::string{};
+            const TreeNode* focused = state.focused_tree_node();
+            const std::string focused_path = focused ? focused->stable_path_id : std::string{};
             if (focused_path != selected_path) {
                 restore_selected_paths(*active_tree, state);
             }
         }
-        TreeView::render(*active_tree, state);
+        render_tree_view(*active_tree, state);
     } else {
         ImGui::TextDisabled("Not connected");
     }

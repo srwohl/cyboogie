@@ -9,7 +9,7 @@
 
 namespace tango {
 
-void StatusBar::render(const AppState& state) {
+void render_status_bar(const AppState& state) {
     ImGuiIO& io = ImGui::GetIO();
     float height = ImGui::GetFrameHeight() + 4.f;
 
@@ -56,7 +56,7 @@ void StatusBar::render(const AppState& state) {
             ImGui::SameLine();
             ImGui::TextDisabled("  [read-only]");
         }
-        if (state.admin_action_in_progress) {
+        if (state.dialogs.admin_action_in_progress) {
             ImGui::SameLine();
             ImGui::TextDisabled("  [admin action running]");
         }

@@ -70,8 +70,8 @@ void apply_all_dirty(AppState& state) {
         if (row.dirty || row.marked_deleted) row.in_flight = true;
     }
 
-    ++pi.request_token;
-    const uint64_t token    = pi.request_token;
+    ++pi.load.request_token;
+    const uint64_t token    = pi.load.request_token;
     auto*          db       = state.db_client;
     auto*          disp     = state.dispatcher;
     // Capture operator note before async submit; clear it afterwards.
@@ -112,7 +112,7 @@ void apply_all_dirty(AppState& state) {
 
         disp->post_to_main([&pi, &op_log, token, note_str, ldr,
                              err = std::move(err), n_ops]() mutable {
-            if (pi.request_token != token) return;
+            if (pi.load.request_token != token) return;
 
             for (auto& row : pi.dirty_rows) {
                 if (!row.in_flight) continue;
@@ -133,7 +133,7 @@ void apply_all_dirty(AppState& state) {
                 const std::string noun = (n_ops == 1) ? "property" : "properties";
                 pi.apply_banner = std::to_string(n_ops) + " " + noun + " applied";
                 pi.apply_banner_timer = 3.0f;
-                pi.loaded_for_path.clear(); // trigger reload on next render
+                pi.load.loaded_for_path.clear(); // trigger reload on next render
 
                 if (!note_str.empty()) {
                     OperationLogEntry entry;

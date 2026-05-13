@@ -42,7 +42,6 @@ TEST_CASE("TangoPropertyFilter classifies all Tango property categories", "[prop
 }
 
 TEST_CASE("PropertyLoader resolves device, class, object, and subdevice nodes", "[property][loader]") {
-    CHECK(resolve_property_loader(DeviceEventsTaskNode{ "sys/modbus/001" }).has_value() == false);
     CHECK(resolve_property_loader(DeviceAttributeConfigTaskNode{ "sys/modbus/001" }).has_value() == false);
     CHECK(resolve_property_loader(DeviceLoggingTaskNode{ "sys/modbus/001" }).has_value() == false);
 

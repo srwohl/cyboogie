@@ -26,6 +26,15 @@ std::string normalize_host(std::string host) {
     return host;
 }
 
+const char* admin_op_label(AdminOperation op) {
+    switch (op) {
+    case AdminOperation::StartServer: return "Start server";
+    case AdminOperation::StopServer: return "Stop server";
+    case AdminOperation::RestartServer: return "Restart server";
+    }
+    return "Server action";
+}
+
 bool is_db_error(const DbResult<std::string>& r, std::string& err) {
     if (std::holds_alternative<DbError>(r)) {
         err = std::get<DbError>(r).message;
@@ -78,7 +87,7 @@ std::string validate_admin_action(const AppState& state, AdminOperation,
         return "Not connected to TANGO";
     if (target.server_name.empty() || target.instance_name.empty())
         return "Select a server instance node to run this action";
-    if (state.admin_action_in_progress)
+    if (state.dialogs.admin_action_in_progress)
         return "Another admin action is currently in progress";
     return {};
 }
@@ -88,22 +97,37 @@ AdminActions::AdminActions(TangoDbClient& db_client, AsyncDispatcher& dispatcher
 
 void AdminActions::execute_server_action(AppState& state, AdminOperation op,
                                          std::vector<ActionTarget> targets) {
-    state.admin_action_in_progress = true;
+    state.dialogs.admin_action_in_progress = true;
+    show_progress(state.progress, admin_op_label(op), "Starting...", 0);
 
     dispatcher_.submit([this, &state, op, targets = std::move(targets)]() mutable {
         AdminActionResult result;
         result.type = op;
         result.targets = targets;
+        const int total = static_cast<int>(targets.size());
 
-        for (const auto& target : targets) {
+        for (int i = 0; i < total; ++i) {
+            const auto& target = targets[static_cast<size_t>(i)];
             std::string failure;
             if (!run_single_action(op, target, failure)) {
                 result.failures.push_back(target.display_name() + ": " + failure);
             }
+
+            const int done = i + 1;
+            dispatcher_.post_to_main([&state, target_name = target.display_name(),
+                                      done, total]() mutable {
+                if (!state.progress.active) return;
+                const int pct = total > 0 ? (done * 100) / total : 100;
+                update_progress(state.progress,
+                                target_name + " (" + std::to_string(done) + "/"
+                                    + std::to_string(total) + ")",
+                                pct);
+            });
         }
 
         dispatcher_.post_to_main([&state, result = std::move(result)]() mutable {
-            state.admin_action_in_progress = false;
+            state.dialogs.admin_action_in_progress = false;
+            hide_progress(state.progress);
             OperationLogEntry log;
             log.success = result.failures.empty();
             log.title = (result.type == AdminOperation::StartServer)

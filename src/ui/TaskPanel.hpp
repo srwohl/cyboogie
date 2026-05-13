@@ -79,16 +79,16 @@ inline void render_filter_bar(char* buf, size_t buf_sz, bool& focus_next) {
 // Shared by DevicePollingPanel, PropertyHistoryPanel, and all future task panels.
 // Per PLAN.md: "the renderer is data-driven".
 inline void render_task_table(TaskTableState& t) {
-    if (t.loading) {
+    if (t.load.loading) {
         ImGui::Spacing();
         ImGui::TextDisabled("Loading...");
         return;
     }
-    if (!t.loaded) return;
+    if (!t.load.loaded) return;
 
-    if (!t.error.empty()) {
+    if (!t.load.error.empty()) {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.9f, 0.35f, 0.35f, 1.f));
-        ImGui::TextWrapped("%s", t.error.c_str());
+        ImGui::TextWrapped("%s", t.load.error.c_str());
         ImGui::PopStyleColor();
         return;
     }

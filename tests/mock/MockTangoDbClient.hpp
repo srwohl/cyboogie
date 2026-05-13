@@ -61,6 +61,7 @@ public:
     DbResult<std::string> get_server_host(const std::string& server_instance) override;
     DbResult<std::vector<std::string>> get_devices_for_class(const std::string& class_name) override;
     DbResult<std::string> get_device_host(const std::string& device_name) override;
+    DbResult<LiveDeviceSummary> get_live_device_summary(const std::string& device_name) override;
     DbResult<bool> device_exists(const std::string& device_name) override;
 
     DbVoidResult put_device_properties(const std::string& device,
@@ -75,6 +76,32 @@ public:
                                        const std::vector<PropEntry>& props) override;
     DbVoidResult delete_object_properties(const std::string& object,
                                           const std::vector<std::string>& keys) override;
+
+    DbResult<std::vector<std::string>> get_device_attribute_list(
+        const std::string& device) override;
+    DbResult<std::vector<std::string>> get_live_attribute_names(
+        const std::string& device) override;
+    DbResult<std::vector<std::string>> get_live_command_names(
+        const std::string& device) override;
+    DbResult<std::vector<std::string>> get_device_pipe_list(
+        const std::string& device) override;
+    DbResult<AttrPropList> get_device_attribute_properties(
+        const std::string& device, const std::vector<std::string>& attr_names) override;
+    DbVoidResult put_device_attribute_properties(
+        const std::string& device, const AttrPropList& attrs) override;
+    DbVoidResult delete_device_attribute_properties(
+        const std::string& device, const std::vector<std::string>& attr_names) override;
+
+    DbResult<std::vector<std::string>> get_class_attribute_list(
+        const std::string& class_name) override;
+    DbResult<AttrPropList> get_class_attribute_properties(
+        const std::string& class_name, const std::vector<std::string>& attr_names) override;
+    DbVoidResult put_class_attribute_properties(
+        const std::string& class_name, const AttrPropList& attrs) override;
+    DbVoidResult delete_class_attribute_properties(
+        const std::string& class_name, const std::vector<std::string>& attr_names) override;
+
+    void seed_attr_props(const std::string& owner, const AttrPropList& attrs);
 
     int put_call_count() const { return put_calls_; }
     int delete_call_count() const { return delete_calls_; }
@@ -127,6 +154,8 @@ private:
     std::unordered_map<std::string, std::string> server_host_by_instance_;
     std::unordered_map<std::string, std::string> device_host_by_name_;
     std::unordered_map<std::string, std::string> device_class_by_name_;
+    std::unordered_map<std::string, std::vector<std::string>> device_pipes_;
+    std::unordered_map<std::string, LiveDeviceSummary> live_device_summary_;
     std::unordered_map<std::string, std::string> device_alias_to_name_;
     std::unordered_map<std::string, std::string> attribute_alias_to_name_;
     std::vector<std::string> object_names_;
@@ -135,6 +164,12 @@ private:
     PropertyStore device_properties_;
     PropertyStore class_properties_;
     PropertyStore object_properties_;
+
+    // Attribute property store: owner -> (attr_name -> PropValues)
+    // Key = device name or class name; shared pool (callers disambiguate).
+    using AttrPropStore = std::unordered_map<std::string, AttrPropList>;
+    AttrPropStore device_attr_props_;
+    AttrPropStore class_attr_props_;
     HistoryStore device_history_;
     HistoryStore class_history_;
     HistoryStore object_history_;

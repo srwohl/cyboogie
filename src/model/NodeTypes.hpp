@@ -79,12 +79,23 @@ struct FreePropertyNameNode {
     std::string property_name;
 };
 
+enum class NodeIcon {
+    ServerRoot,
+    Server,
+    Instance,
+    Class,
+    Device,
+    Loading,
+    Error,
+};
+
 // Task sub-nodes shown under device nodes (Jive-style panel separation)
 struct DevicePropertiesTaskNode      { std::string device_name; };
 struct DevicePollingTaskNode         { std::string device_name; };
-struct DeviceEventsTaskNode          { std::string device_name; };
+struct DeviceEventTaskNode           { std::string device_name; };
 struct DeviceAttributeConfigTaskNode { std::string device_name; };
 struct DeviceLoggingTaskNode         { std::string device_name; };
+struct DevicePipeTaskNode            { std::string device_name; };
 struct ClassPropertiesTaskNode       { std::string class_name;  };
 struct ClassAttributeConfigTaskNode  { std::string class_name;  };
 
@@ -139,54 +150,15 @@ using NodeData = std::variant<
     FreePropertyNameNode,
     DevicePropertiesTaskNode,
     DevicePollingTaskNode,
-    DeviceEventsTaskNode,
+    DeviceEventTaskNode,
     DeviceAttributeConfigTaskNode,
     DeviceLoggingTaskNode,
+    DevicePipeTaskNode,
     ClassPropertiesTaskNode,
     ClassAttributeConfigTaskNode,
     SubDevicePropertiesTaskNode,
     LoadingNode,
     ErrorNode
 >;
-
-// Returns a human-readable type label for display/debugging.
-inline const char* node_type_name(const NodeData& data) {
-    return std::visit(
-        [](const auto& n) -> const char* {
-            using T = std::decay_t<decltype(n)>;
-            if constexpr (std::is_same_v<T, ServerRootNode>)     return "ServerRoot";
-            if constexpr (std::is_same_v<T, CollectionRootNode>) return "CollectionRoot";
-            if constexpr (std::is_same_v<T, DeviceRootNode>)     return "DeviceRoot";
-            if constexpr (std::is_same_v<T, ClassRootNode>)      return "ClassRoot";
-            if constexpr (std::is_same_v<T, AliasRootNode>)      return "AliasRoot";
-            if constexpr (std::is_same_v<T, AttributeAliasRootNode>) return "AttributeAliasRoot";
-            if constexpr (std::is_same_v<T, FreePropertyRootNode>) return "FreePropertyRoot";
-            if constexpr (std::is_same_v<T, ServerNameNode>)     return "Server";
-            if constexpr (std::is_same_v<T, InstanceNode>)       return "Instance";
-            if constexpr (std::is_same_v<T, ClassInServerNode>)  return "Class";
-            if constexpr (std::is_same_v<T, DeviceInServerNode>) return "Device";
-            if constexpr (std::is_same_v<T, DeviceDomainNode>)   return "Domain";
-            if constexpr (std::is_same_v<T, DeviceFamilyNode>)   return "Family";
-            if constexpr (std::is_same_v<T, DeviceMemberNode>)   return "Member";
-            if constexpr (std::is_same_v<T, ClassNameNode>)      return "Class";
-            if constexpr (std::is_same_v<T, DeviceInClassNode>)  return "DeviceInClass";
-            if constexpr (std::is_same_v<T, DeviceAliasNode>)    return "DeviceAlias";
-            if constexpr (std::is_same_v<T, AttributeAliasNode>) return "AttributeAlias";
-            if constexpr (std::is_same_v<T, FreePropertyObjectNode>) return "PropertyObject";
-            if constexpr (std::is_same_v<T, FreePropertyNameNode>) return "Property";
-            if constexpr (std::is_same_v<T, DevicePropertiesTaskNode>)      return "DeviceProperties";
-            if constexpr (std::is_same_v<T, DevicePollingTaskNode>)         return "DevicePolling";
-            if constexpr (std::is_same_v<T, DeviceEventsTaskNode>)          return "DeviceEvents";
-            if constexpr (std::is_same_v<T, DeviceAttributeConfigTaskNode>) return "DeviceAttributeConfig";
-            if constexpr (std::is_same_v<T, DeviceLoggingTaskNode>)         return "DeviceLogging";
-            if constexpr (std::is_same_v<T, ClassPropertiesTaskNode>)       return "ClassProperties";
-            if constexpr (std::is_same_v<T, ClassAttributeConfigTaskNode>)  return "ClassAttributeConfig";
-            if constexpr (std::is_same_v<T, SubDevicePropertiesTaskNode>)   return "SubDeviceProperties";
-            if constexpr (std::is_same_v<T, LoadingNode>)        return "Loading";
-            if constexpr (std::is_same_v<T, ErrorNode>)          return "Error";
-            return "Unknown";
-        },
-        data);
-}
 
 }  // namespace tango

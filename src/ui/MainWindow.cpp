@@ -3,15 +3,21 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <array>
 #include <string>
-#include <type_traits>
 #include <vector>
 
 #include "BreadcrumbBar.hpp"
+#include "DeviceTestPanel.hpp"
+#include "AttributeConfigPanel.hpp"
+#include "DevicePipePanel.hpp"
+#include "DeviceLoggingPanel.hpp"
 #include "DevicePollingPanel.hpp"
 #include "DiffPanel.hpp"
+#include "ProgressOverlay.hpp"
 #include "PropertyHistoryPanel.hpp"
 #include "PropertyInspector.hpp"
+#include "RuntimeSummaryPanel.hpp"
 #include "StatusBar.hpp"
 #include "TreePane.hpp"
 #include "controller/AdminActions.hpp"
@@ -20,30 +26,14 @@
 #include "db/TangoConnection.hpp"
 #include "model/AppState.hpp"
 #include "model/NodeCapabilities.hpp"
-#include "model/NodeTypes.hpp"
+#include "model/NodeTraits.hpp"
+#include "model/TaskNodeSpec.hpp"
+#include "model/TreeEntity.hpp"
 #include "model/TreeModel.hpp"
 
 namespace tango {
 
 namespace {
-
-enum class RightPanelKind { Properties, Polling, Events, AttributeConfig, Logging };
-
-RightPanelKind right_panel_kind(const AppState& state) {
-    const TreeModel* tree = state.active_tree();
-    if (!tree || state.focused_node < 0
-        || state.focused_node >= static_cast<int>(tree->nodes().size()))
-        return RightPanelKind::Properties;
-    const auto& node = tree->nodes()[static_cast<size_t>(state.focused_node)];
-    return std::visit([](const auto& n) -> RightPanelKind {
-        using T = std::decay_t<decltype(n)>;
-        if constexpr (std::is_same_v<T, DevicePollingTaskNode>)         return RightPanelKind::Polling;
-        if constexpr (std::is_same_v<T, DeviceEventsTaskNode>)          return RightPanelKind::Events;
-        if constexpr (std::is_same_v<T, DeviceAttributeConfigTaskNode>) return RightPanelKind::AttributeConfig;
-        if constexpr (std::is_same_v<T, DeviceLoggingTaskNode>)         return RightPanelKind::Logging;
-        return RightPanelKind::Properties;
-    }, node.data);
-}
 
 const char* op_label(AdminOperation op) {
     switch (op) {
@@ -55,39 +45,71 @@ const char* op_label(AdminOperation op) {
 }
 
 NodeCapabilities focused_node_capabilities(const AppState& state) {
-    const TreeModel* tree = state.active_tree();
-    if (!tree || state.focused_node < 0
-        || state.focused_node >= static_cast<int>(tree->nodes().size()))
-        return {};
-    return capabilities_for(
-        tree->nodes()[static_cast<size_t>(state.focused_node)].data,
-        state.read_only);
+    if (const TreeNode* node = state.focused_tree_node()) {
+        return entity_for(*node, static_cast<Tab>(state.active_tab), state.read_only).cap;
+    }
+    return {};
 }
 
 std::vector<ActionTarget> selected_action_targets(const AppState& state) {
     std::vector<ActionTarget> targets;
-    const TreeModel* tree = state.active_tree();
-    if (!tree || state.focused_node < 0 || state.focused_node >= static_cast<int>(tree->nodes().size())) {
+    const TreeNode* node = state.focused_tree_node();
+    if (!node) {
         return targets;
     }
-    const auto& node = tree->nodes()[static_cast<size_t>(state.focused_node)];
-    std::visit(
-        [&](const auto& n) {
-            using T = std::decay_t<decltype(n)>;
-            if constexpr (std::is_same_v<T, InstanceNode>) {
-                targets.push_back(ActionTarget{
-                    .server_name = n.server_name,
-                    .instance_name = n.instance_name,
-                });
-            }
-        },
-        node.data);
+    const auto entity = entity_for(*node, static_cast<Tab>(state.active_tab), state.read_only);
+    if (entity.selection_target) {
+        if (const auto* inst = std::get_if<InstanceSelection>(&*entity.selection_target)) {
+            targets.push_back(ActionTarget{
+                .server_name = inst->server_name,
+                .instance_name = inst->instance_name,
+            });
+        }
+    }
     return targets;
+}
+
+struct RightPanelSpec {
+    RightPanelKind kind;
+    void (*render)(AppState&);
+    const char* placeholder;
+};
+
+constexpr std::array<RightPanelSpec, kRightPanelKindCount> kRightPanelSpecs{{
+    { RightPanelKind::Properties,       render_property_inspector,       nullptr },
+    { RightPanelKind::Polling,          render_polling_panel,            nullptr },
+    { RightPanelKind::AttributeConfig,  render_attribute_config_panel,   nullptr },
+    { RightPanelKind::Logging,          render_logging_panel,            nullptr },
+    { RightPanelKind::Pipes,            render_pipe_panel,               nullptr },
+    { RightPanelKind::RuntimeSummary,   render_runtime_summary_panel,    nullptr },
+}};
+
+const RightPanelSpec& right_panel_spec(RightPanelKind kind) {
+    const auto idx = static_cast<std::size_t>(kind);
+    if (idx < kRightPanelSpecs.size())
+        return kRightPanelSpecs[idx];
+    return kRightPanelSpecs[static_cast<std::size_t>(RightPanelKind::Properties)];
+}
+
+void render_right_panel_body(AppState& state, RightPanelKind kind) {
+    const RightPanelSpec& spec = right_panel_spec(kind);
+    if (spec.render) {
+        spec.render(state);
+        return;
+    }
+
+    ImGui::Spacing();
+    ImGui::TextDisabled("%s", spec.placeholder ? spec.placeholder : "Panel unavailable");
 }
 
 }  // namespace
 
-void MainWindow::render(AppState& state) {
+static void render_menu_bar(AppState& state);
+static void render_connect_dialog(AppState& state);
+static void render_admin_confirm_dialog(AppState& state);
+static void render_right_panel(AppState& state);
+
+void render_main_window(AppState& state) {
     ImGuiIO& io = ImGui::GetIO();
     float status_height = ImGui::GetFrameHeight() + 4.f;
 
@@ -108,7 +130,7 @@ void MainWindow::render(AppState& state) {
     ImGui::PopStyleVar(2);
 
     render_menu_bar(state);
-    BreadcrumbBar::render(state);
+    render_breadcrumb_bar(state);
     ImGui::Separator();
 
     // Split: left tree pane | right detail pane
@@ -117,7 +139,7 @@ void MainWindow::render(AppState& state) {
 
     // Left pane
     ImGui::BeginChild("##left_pane", { pane_w, avail_height }, false);
-    TreePane::render(state);
+    render_tree_pane(state);
     ImGui::EndChild();
 
     // Resize splitter
@@ -138,14 +160,15 @@ void MainWindow::render(AppState& state) {
     render_right_panel(state);
     ImGui::EndChild();
 
-    if (state.show_connect_dialog) {
+    if (state.dialogs.show_connect) {
         render_connect_dialog(state);
     }
-    if (state.show_admin_confirm_dialog) {
+    if (state.dialogs.show_admin_confirm) {
         render_admin_confirm_dialog(state);
     }
 
-    DeviceSetupPanel::render(state);
+    render_device_setup_panel(state);
+    render_test_windows(state);
 
     // Phase 3.3 modals
     render_property_history_panel(state);
@@ -157,19 +180,20 @@ void MainWindow::render(AppState& state) {
 
     ImGui::End();
 
-    StatusBar::render(state);
+    render_progress_overlay(state);
+    render_status_bar(state);
 }
 
-void MainWindow::render_menu_bar(AppState& state) {
+static void render_menu_bar(AppState& state) {
     if (!ImGui::BeginMenuBar()) return;
 
     if (ImGui::BeginMenu("File")) {
         if (ImGui::MenuItem("Device Setup...", "Ctrl+N")) {
-            state.show_device_setup_dialog = true;
+            state.dialogs.show_device_setup = true;
         }
         ImGui::Separator();
         if (ImGui::MenuItem("Connect...", "Ctrl+K")) {
-            state.show_connect_dialog = true;
+            state.dialogs.show_connect = true;
         }
         if (ImGui::MenuItem("Disconnect")) {
             if (state.conn) state.conn->disconnect();
@@ -212,7 +236,7 @@ void MainWindow::render_menu_bar(AppState& state) {
     ImGui::EndMenuBar();
 }
 
-void MainWindow::render_connect_dialog(AppState& state) {
+static void render_connect_dialog(AppState& state) {
     ImGui::OpenPopup("Connect to TANGO");
     ImVec2 center = ImGui::GetMainViewport()->GetCenter();
     ImGui::SetNextWindowPos(center, ImGuiCond_Always, { 0.5f, 0.5f });
@@ -240,22 +264,22 @@ void MainWindow::render_connect_dialog(AppState& state) {
                     state.active_tree()->refresh(true);
                 }
             }
-            state.show_connect_dialog = false;
+            state.dialogs.show_connect = false;
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
         if (ImGui::Button("Cancel", { 80.f, 0.f }) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
-            state.show_connect_dialog = false;
+            state.dialogs.show_connect = false;
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
     }
 
-    if (!open) state.show_connect_dialog = false;
+    if (!open) state.dialogs.show_connect = false;
 }
 
 static void render_batch_bar(AppState& state) {
-    const BulkScope scope = BulkActionPlanner{}.plan(state.selection_set);
+    const BulkScope scope = plan_bulk_selection(state.selection_set);
     if (scope.empty()) return;
 
     // Apple Secondary Background for the batch strip
@@ -286,7 +310,7 @@ static void render_batch_bar(AppState& state) {
 
     // Bulk admin actions (only for instance selections)
     if (scope.can_start_servers || scope.can_stop_servers || scope.can_restart_servers) {
-        const bool busy = state.admin_action_in_progress;
+        const bool busy = state.dialogs.admin_action_in_progress;
         if (busy) ImGui::BeginDisabled();
 
         auto build_targets = [&]() {
@@ -302,21 +326,21 @@ static void render_batch_bar(AppState& state) {
         };
 
         if (scope.can_start_servers && ImGui::SmallButton("Start all")) {
-            state.pending_admin_operation = AdminOperation::StartServer;
-            state.pending_admin_targets   = build_targets();
-            state.show_admin_confirm_dialog = true;
+            state.dialogs.pending_admin_operation = AdminOperation::StartServer;
+            state.dialogs.pending_admin_targets   = build_targets();
+            state.dialogs.show_admin_confirm = true;
         }
         ImGui::SameLine();
         if (scope.can_stop_servers && ImGui::SmallButton("Stop all")) {
-            state.pending_admin_operation = AdminOperation::StopServer;
-            state.pending_admin_targets   = build_targets();
-            state.show_admin_confirm_dialog = true;
+            state.dialogs.pending_admin_operation = AdminOperation::StopServer;
+            state.dialogs.pending_admin_targets   = build_targets();
+            state.dialogs.show_admin_confirm = true;
         }
         ImGui::SameLine();
         if (scope.can_restart_servers && ImGui::SmallButton("Restart all")) {
-            state.pending_admin_operation = AdminOperation::RestartServer;
-            state.pending_admin_targets   = build_targets();
-            state.show_admin_confirm_dialog = true;
+            state.dialogs.pending_admin_operation = AdminOperation::RestartServer;
+            state.dialogs.pending_admin_targets   = build_targets();
+            state.dialogs.show_admin_confirm = true;
         }
         ImGui::SameLine();
 
@@ -330,7 +354,7 @@ static void render_batch_bar(AppState& state) {
     ImGui::Separator();
 }
 
-void MainWindow::render_right_panel(AppState& state) {
+static void render_right_panel(AppState& state) {
     render_batch_bar(state);
 
     // ── No selection ──────────────────────────────────────────────────────────
@@ -361,12 +385,9 @@ void MainWindow::render_right_panel(AppState& state) {
             if (ImGui::SmallButton("Remove")) state.selection_set.remove(node_path_id);
         } else {
             if (ImGui::SmallButton("+ Add to batch")) {
-                const TreeModel* tree = state.active_tree();
-                if (tree && state.focused_node >= 0
-                    && state.focused_node < static_cast<int>(tree->nodes().size())) {
-                    const auto& node = tree->nodes()[static_cast<size_t>(state.focused_node)];
+                if (const TreeNode* node = state.focused_tree_node()) {
                     state.selection_set.add(SelectedNode{
-                        state.active_tab, node_path_id, state.current_path, node.data,
+                        state.active_tab, node_path_id, state.current_path, node->data,
                     });
                 }
             }
@@ -383,28 +404,28 @@ void MainWindow::render_right_panel(AppState& state) {
             ImGui::TextDisabled("Collection: %s  Host: %s",
                                 targets.front().collection_name.c_str(),
                                 targets.front().host_name.c_str());
-            if (state.admin_action_in_progress)
+            if (state.dialogs.admin_action_in_progress)
                 ImGui::TextDisabled("Admin action in progress...");
 
-            if (state.admin_action_in_progress) ImGui::BeginDisabled();
+            if (state.dialogs.admin_action_in_progress) ImGui::BeginDisabled();
             if (ImGui::Button("Start server")) {
-                state.pending_admin_operation   = AdminOperation::StartServer;
-                state.pending_admin_targets     = targets;
-                state.show_admin_confirm_dialog = true;
+                state.dialogs.pending_admin_operation   = AdminOperation::StartServer;
+                state.dialogs.pending_admin_targets     = targets;
+                state.dialogs.show_admin_confirm = true;
             }
             ImGui::SameLine();
             if (ImGui::Button("Stop server")) {
-                state.pending_admin_operation   = AdminOperation::StopServer;
-                state.pending_admin_targets     = targets;
-                state.show_admin_confirm_dialog = true;
+                state.dialogs.pending_admin_operation   = AdminOperation::StopServer;
+                state.dialogs.pending_admin_targets     = targets;
+                state.dialogs.show_admin_confirm = true;
             }
             ImGui::SameLine();
             if (ImGui::Button("Restart server")) {
-                state.pending_admin_operation   = AdminOperation::RestartServer;
-                state.pending_admin_targets     = targets;
-                state.show_admin_confirm_dialog = true;
+                state.dialogs.pending_admin_operation   = AdminOperation::RestartServer;
+                state.dialogs.pending_admin_targets     = targets;
+                state.dialogs.show_admin_confirm = true;
             }
-            if (state.admin_action_in_progress) ImGui::EndDisabled();
+            if (state.dialogs.admin_action_in_progress) ImGui::EndDisabled();
         }
     }
 
@@ -416,27 +437,14 @@ void MainWindow::render_right_panel(AppState& state) {
 
     if (prop_h > 40.f) {
         ImGui::BeginChild("##prop_inspector", { 0.f, prop_h }, false);
-        switch (right_panel_kind(state)) {
-        case RightPanelKind::Polling:
-            render_polling_panel(state);
-            break;
-        case RightPanelKind::Events:
-            ImGui::Spacing();
-            ImGui::TextDisabled("Events panel — coming in Phase 4");
-            break;
-        case RightPanelKind::AttributeConfig:
-            ImGui::Spacing();
-            ImGui::TextDisabled("Attribute config panel — coming in Phase 4");
-            break;
-        case RightPanelKind::Logging:
-            ImGui::Spacing();
-            ImGui::TextDisabled("Logging panel — coming in Phase 4");
-            break;
-        case RightPanelKind::Properties:
-        default:
-            PropertyInspector::render(state);
-            break;
+        RightPanelKind panel = RightPanelKind::Properties;
+        if (const TreeNode* node = state.focused_tree_node()) {
+            if (const auto routed = right_panel_for(node->data)) {
+                panel = *routed;
+            }
         }
+
+        render_right_panel_body(state, panel);
         ImGui::EndChild();
     }
 
@@ -456,22 +464,22 @@ void MainWindow::render_right_panel(AppState& state) {
     }
 }
 
-void MainWindow::render_admin_confirm_dialog(AppState& state) {
+static void render_admin_confirm_dialog(AppState& state) {
     ImGui::OpenPopup("Confirm admin action");
     ImVec2 center = ImGui::GetMainViewport()->GetCenter();
     ImGui::SetNextWindowPos(center, ImGuiCond_Always, { 0.5f, 0.5f });
     bool open = true;
     if (ImGui::BeginPopupModal("Confirm admin action", &open, ImGuiWindowFlags_AlwaysAutoResize)) {
-        const char* action = op_label(state.pending_admin_operation);
-        ImGui::Text("%s on %zu target(s)?", action, state.pending_admin_targets.size());
-        if (!state.pending_admin_targets.empty()) {
-            ImGui::TextDisabled("%s", state.pending_admin_targets.front().display_name().c_str());
+        const char* action = op_label(state.dialogs.pending_admin_operation);
+        ImGui::Text("%s on %zu target(s)?", action, state.dialogs.pending_admin_targets.size());
+        if (!state.dialogs.pending_admin_targets.empty()) {
+            ImGui::TextDisabled("%s", state.dialogs.pending_admin_targets.front().display_name().c_str());
         }
 
         std::string guard_error;
-        if (!state.pending_admin_targets.empty()) {
+        if (!state.dialogs.pending_admin_targets.empty()) {
             guard_error = validate_admin_action(
-                state, state.pending_admin_operation, state.pending_admin_targets.front());
+                state, state.dialogs.pending_admin_operation, state.dialogs.pending_admin_targets.front());
         } else {
             guard_error = "No target selected";
         }
@@ -483,22 +491,22 @@ void MainWindow::render_admin_confirm_dialog(AppState& state) {
         if (ImGui::Button("Confirm", { 100.f, 0.f })) {
             if (state.admin_actions) {
                 state.admin_actions->execute_server_action(
-                    state, state.pending_admin_operation, state.pending_admin_targets);
+                    state, state.dialogs.pending_admin_operation, state.dialogs.pending_admin_targets);
             }
-            state.show_admin_confirm_dialog = false;
-            state.pending_admin_targets.clear();
+            state.dialogs.show_admin_confirm = false;
+            state.dialogs.pending_admin_targets.clear();
             ImGui::CloseCurrentPopup();
         }
         if (!guard_error.empty()) ImGui::EndDisabled();
         ImGui::SameLine();
         if (ImGui::Button("Cancel", { 80.f, 0.f })) {
-            state.show_admin_confirm_dialog = false;
-            state.pending_admin_targets.clear();
+            state.dialogs.show_admin_confirm = false;
+            state.dialogs.pending_admin_targets.clear();
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
     }
-    if (!open) state.show_admin_confirm_dialog = false;
+    if (!open) state.dialogs.show_admin_confirm = false;
 }
 
 }  // namespace tango

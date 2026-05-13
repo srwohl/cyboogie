@@ -26,119 +26,9 @@ namespace {
 // Fills TaskTableState with columns: Date | Property | Value.
 // Mirrors Jive's PropertyHistoryDlg.performSearch() per panel type.
 
-static void load_history(AppState& state) {
-    auto& hs = state.property_history;
-    const PropertyLoader& ldr = hs.loader;
-    const std::string key = hs.property_key;
-
-    hs.table.loaded_for_path = ldr.owner + "/" + key;
-    hs.table.loading  = true;
-    hs.table.loaded   = false;
-    hs.table.error.clear();
-    hs.selected_row   = -1;
-    ++hs.table.request_token;
-
-    const uint64_t token = hs.table.request_token;
-    auto* db   = state.db_client;
-    auto* disp = state.dispatcher;
-
-    disp->submit([db, disp, &hs, token, ldr, key]() mutable {
-        DbResult<std::vector<DbHistoryEntry>> result = DbError{ "Unknown kind" };
-
-        switch (ldr.kind) {
-        case PropertyLoader::Kind::Device:
-        case PropertyLoader::Kind::SubDevice:
-            result = db->get_device_property_history(ldr.owner, key);
-            break;
-        case PropertyLoader::Kind::Class:
-            result = db->get_class_property_history(ldr.owner, key);
-            break;
-        case PropertyLoader::Kind::Object:
-            result = db->get_object_property_history(ldr.owner, key);
-            break;
-        }
-
-        std::vector<std::vector<std::string>> rows;
-        std::string error;
-
-        if (std::holds_alternative<DbError>(result)) {
-            error = std::get<DbError>(result).message;
-        } else {
-            for (const auto& e : std::get<std::vector<DbHistoryEntry>>(result)) {
-                std::string val;
-                if (e.is_deleted) {
-                    val = "DELETED";
-                } else {
-                    for (std::size_t i = 0; i < e.values.size(); ++i) {
-                        if (i) val += '\n';
-                        val += e.values[i];
-                    }
-                }
-                rows.push_back({ e.timestamp, e.property_name, val });
-            }
-        }
-
-        disp->post_to_main([&hs, token,
-                             rows  = std::move(rows),
-                             error = std::move(error)]() mutable {
-            if (hs.table.request_token != token) return;
-            hs.table.loading      = false;
-            hs.table.loaded       = true;
-            hs.table.error        = std::move(error);
-            hs.table.column_names = { "Date", "Property", "Value" };
-            hs.table.rows         = std::move(rows);
-        });
-    });
-}
-
 // ── Restore action ────────────────────────────────────────────────────────────
 // Stages a historical value as a DirtyPropRow in PropertyInspector.
 // Mirrors Jive's reApply() but deferred — no direct DB write; operator applies.
-
-static void restore_row(AppState& state, int row_idx) {
-    auto& hs = state.property_history;
-    auto& pi = state.property_inspector;
-
-    if (row_idx < 0 || row_idx >= static_cast<int>(hs.table.rows.size())) return;
-    const auto& hist_row = hs.table.rows[static_cast<std::size_t>(row_idx)];
-    const std::string& val_str = hist_row[2];
-
-    if (val_str == "DELETED") return;
-
-    // Split the newline-joined value string back into a vector<string>.
-    std::vector<std::string> new_values;
-    {
-        const char* p = val_str.c_str();
-        while (*p) {
-            const char* nl = p;
-            while (*nl && *nl != '\n') ++nl;
-            new_values.emplace_back(p, nl);
-            p = (*nl == '\n') ? nl + 1 : nl;
-        }
-        if (new_values.empty()) new_values.emplace_back();
-    }
-
-    // Find the matching DirtyPropRow by key.
-    const std::string& target_key = hs.property_key;
-    bool found = false;
-    for (auto& dr : pi.dirty_rows) {
-        if (dr.key == target_key || dr.original_key == target_key) {
-            dr.values = new_values;
-            dr.dirty  = true;
-            dr.error.clear();
-            found = true;
-            break;
-        }
-    }
-
-    if (found) {
-        hs.restore_banner       = "Staged for restore — Apply to commit";
-        hs.restore_banner_timer = 4.0f;
-    } else {
-        hs.restore_banner       = "Property not in current view — reload and retry";
-        hs.restore_banner_timer = 4.0f;
-    }
-}
 
 // ── History table ─────────────────────────────────────────────────────────────
 // Action column logic (rightmost column, shown when can_restore || rows > 1):
@@ -150,12 +40,12 @@ static void render_history_table(AppState& state, bool can_restore) {
     auto& hs = state.property_history;
     auto& t  = hs.table;
 
-    if (t.loading) { ImGui::TextDisabled("Loading..."); return; }
-    if (!t.loaded)  return;
+    if (t.load.loading) { ImGui::TextDisabled("Loading..."); return; }
+    if (!t.load.loaded)  return;
 
-    if (!t.error.empty()) {
+    if (!t.load.error.empty()) {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.9f, 0.35f, 0.35f, 1.f));
-        ImGui::TextWrapped("%s", t.error.c_str());
+        ImGui::TextWrapped("%s", t.load.error.c_str());
         ImGui::PopStyleColor();
         return;
     }
@@ -209,7 +99,7 @@ static void render_history_table(AppState& state, bool can_restore) {
         if (ImGui::Selectable(row[0].c_str(), selected,
                                ImGuiSelectableFlags_SpanAllColumns
                                | ImGuiSelectableFlags_AllowOverlap))
-            hs.selected_row = (selected ? -1 : i);
+            select_history_row(hs, selected ? -1 : i);
 
         ImGui::TableSetColumnIndex(1);
         ImGui::TextUnformatted(row.size() >= 2 ? row[1].c_str() : "");
@@ -227,7 +117,7 @@ static void render_history_table(AppState& state, bool can_restore) {
             ImGui::TableSetColumnIndex(3);
             if (selected && can_restore && !deleted) {
                 ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.2f, 0.55f, 0.2f, 0.8f));
-                if (ImGui::SmallButton("Restore")) restore_row(state, i);
+                if (ImGui::SmallButton("Restore")) restore_history_row(state, i);
                 ImGui::PopStyleColor();
             } else if (!selected && has_selection && !deleted) {
                 // Show Diff button for any other non-deleted row when something is selected
@@ -254,6 +144,139 @@ static void render_history_table(AppState& state, bool can_restore) {
 
 }  // namespace
 
+void trigger_history_load(AppState& state) {
+    auto& hs = state.property_history;
+    const PropertyLoader& ldr = hs.loader;
+    const std::string key = hs.property_key;
+
+    hs.table.load.loaded_for_path = ldr.owner + "/" + key;
+    hs.table.load.loading  = true;
+    hs.table.load.loaded   = false;
+    hs.table.load.error.clear();
+    hs.selected_row   = -1;
+    hs.second_selected_row = -1;
+    ++hs.table.load.request_token;
+
+    const uint64_t token = hs.table.load.request_token;
+    auto* db   = state.db_client;
+    auto* disp = state.dispatcher;
+
+    disp->submit([db, disp, &hs, token, ldr, key]() mutable {
+        DbResult<std::vector<DbHistoryEntry>> result = DbError{ "Unknown kind" };
+
+        switch (ldr.kind) {
+        case PropertyLoader::Kind::Device:
+        case PropertyLoader::Kind::SubDevice:
+            result = db->get_device_property_history(ldr.owner, key);
+            break;
+        case PropertyLoader::Kind::Class:
+            result = db->get_class_property_history(ldr.owner, key);
+            break;
+        case PropertyLoader::Kind::Object:
+            result = db->get_object_property_history(ldr.owner, key);
+            break;
+        }
+
+        std::vector<std::vector<std::string>> rows;
+        std::string error;
+
+        if (std::holds_alternative<DbError>(result)) {
+            error = std::get<DbError>(result).message;
+        } else {
+            for (const auto& e : std::get<std::vector<DbHistoryEntry>>(result)) {
+                std::string val;
+                if (e.is_deleted) {
+                    val = "DELETED";
+                } else {
+                    for (std::size_t i = 0; i < e.values.size(); ++i) {
+                        if (i) val += '\n';
+                        val += e.values[i];
+                    }
+                }
+                rows.push_back({ e.timestamp, e.property_name, val });
+            }
+        }
+
+        disp->post_to_main([&hs, token,
+                             rows  = std::move(rows),
+                             error = std::move(error)]() mutable {
+            if (hs.table.load.request_token != token) return;
+            hs.table.load.loading = false;
+            hs.table.load.loaded  = true;
+            hs.table.load.error   = std::move(error);
+            hs.table.column_names = { "Date", "Property", "Value" };
+            hs.table.rows         = std::move(rows);
+        });
+    });
+}
+
+void restore_history_row(AppState& state, int row_idx) {
+    auto& hs = state.property_history;
+    auto& pi = state.property_inspector;
+
+    if (row_idx < 0 || row_idx >= static_cast<int>(hs.table.rows.size())) return;
+    const auto& hist_row = hs.table.rows[static_cast<std::size_t>(row_idx)];
+    const std::string& val_str = hist_row[2];
+
+    if (val_str == "DELETED") return;
+
+    // Split the newline-joined value string back into a vector<string>.
+    std::vector<std::string> new_values;
+    {
+        const char* p = val_str.c_str();
+        while (*p) {
+            const char* nl = p;
+            while (*nl && *nl != '\n') ++nl;
+            new_values.emplace_back(p, nl);
+            p = (*nl == '\n') ? nl + 1 : nl;
+        }
+        if (new_values.empty()) new_values.emplace_back();
+    }
+
+    // Find the matching DirtyPropRow by key.
+    const std::string& target_key = hs.property_key;
+    bool found = false;
+    for (auto& dr : pi.dirty_rows) {
+        if (dr.key == target_key || dr.original_key == target_key) {
+            dr.values = new_values;
+            dr.dirty  = true;
+            dr.error.clear();
+            found = true;
+            break;
+        }
+    }
+
+    if (found) {
+        hs.restore_banner       = "Staged for restore — Apply to commit";
+        hs.restore_banner_timer = 4.0f;
+    } else {
+        hs.restore_banner       = "Property not in current view — reload and retry";
+        hs.restore_banner_timer = 4.0f;
+    }
+}
+
+void select_history_row(HistoryState& hs, int row_idx) {
+    if (row_idx < 0) {
+        hs.selected_row = -1;
+        hs.second_selected_row = -1;
+        return;
+    }
+
+    if (hs.selected_row == row_idx) {
+        hs.selected_row = -1;
+        hs.second_selected_row = -1;
+        return;
+    }
+
+    if (hs.selected_row < 0) {
+        hs.selected_row = row_idx;
+        hs.second_selected_row = -1;
+        return;
+    }
+
+    hs.second_selected_row = row_idx;
+}
+
 // ── Public entry points ───────────────────────────────────────────────────────
 
 void render_property_history_panel(AppState& state) {
@@ -265,7 +288,7 @@ void render_property_history_panel(AppState& state) {
         hs.just_opened = false;
         // Kick off the history load immediately.
         if (state.db_client && state.dispatcher)
-            load_history(state);
+            trigger_history_load(state);
     }
 
     if (!hs.open) return;
@@ -303,7 +326,7 @@ void render_property_history_panel(AppState& state) {
     if (ImGui::SmallButton("Refresh")) {
         hs.selected_row        = -1;
         hs.second_selected_row = -1;
-        load_history(state);
+        trigger_history_load(state);
     }
     ImGui::SameLine(0.f, sp);
     if (ImGui::SmallButton("Close")) {
@@ -324,9 +347,7 @@ void render_property_history_panel(AppState& state) {
         // Build a filtered view by hiding non-matching rows temporarily.
         // Simple approach: copy the original rows into a filtered table state.
         TaskTableState filtered;
-        filtered.loading      = hs.table.loading;
-        filtered.loaded       = hs.table.loaded;
-        filtered.error        = hs.table.error;
+        filtered.load         = hs.table.load;
         filtered.column_names = hs.table.column_names;
         std::string filt_lower{ filt };
         std::transform(filt_lower.begin(), filt_lower.end(), filt_lower.begin(),
@@ -345,25 +366,17 @@ void render_property_history_panel(AppState& state) {
         TaskTableState saved = hs.table;
         hs.table = std::move(filtered);
         // Capabilities check
-        const TreeModel* tree = state.active_tree();
         bool can_restore = !state.read_only;
-        if (tree && state.focused_node >= 0
-            && state.focused_node < static_cast<int>(tree->nodes().size())) {
-            auto cap = capabilities_for(
-                tree->nodes()[static_cast<std::size_t>(state.focused_node)].data,
-                state.read_only);
+        if (const TreeNode* node = state.focused_tree_node()) {
+            auto cap = capabilities_for(node->data, state.read_only);
             can_restore = cap.can_edit_props;
         }
         render_history_table(state, can_restore);
         hs.table = std::move(saved);
     } else {
-        const TreeModel* tree = state.active_tree();
         bool can_restore = !state.read_only;
-        if (tree && state.focused_node >= 0
-            && state.focused_node < static_cast<int>(tree->nodes().size())) {
-            auto cap = capabilities_for(
-                tree->nodes()[static_cast<std::size_t>(state.focused_node)].data,
-                state.read_only);
+        if (const TreeNode* node = state.focused_tree_node()) {
+            auto cap = capabilities_for(node->data, state.read_only);
             can_restore = cap.can_edit_props;
         }
         render_history_table(state, can_restore);

@@ -1,11 +1,11 @@
 #pragma once
 
-#include <cstdint>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "AsyncLoadState.hpp"
 #include "PropertyLoader.hpp"
 #include "PropertySet.hpp"
 #include "DirtyPropRow.hpp"
@@ -13,13 +13,34 @@
 namespace tango {
 
 struct PropertyInspectorState {
+    struct DeviceSummaryState {
+        AsyncLoadState load;
+        std::string error;
+        std::string device_name;
+        std::string server_instance;
+        std::string class_name;
+        std::string db_host;
+        std::string server_host;
+        std::string dev_type;
+        std::string doc_url;
+        std::string state_name;
+        std::string status_text;
+        std::string started_date;
+        std::string stopped_date;
+        long        server_version{ 0 };
+        long        pid{ -1 };
+        int         ping_us{ -1 };
+        bool        exported{ false };
+        char        polling_filter[128]{};
+        std::vector<std::string> polling_status;
+    };
+
     PropertySet              property_set;
     std::optional<PropertyLoader> loader;  // resolved for current property_set;
                                            // used by Phase 3.2 to dispatch writes
                                            // to the right DB call (Device/Class/etc.)
-    uint64_t     request_token{ 0 };
-    std::string  loaded_for_path;
-    bool         loading{ false };
+    AsyncLoadState load;
+    DeviceSummaryState device_summary;
     char         filter[256]{};
     bool         focus_filter{ false };
     int          hovered_row{ -1 };

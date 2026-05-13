@@ -3,9 +3,6 @@
 namespace tango {
 struct AppState;
 
-class DeviceSetupPanel {
-public:
-    static void render(AppState& state);
-};
+void render_device_setup_panel(AppState& state);
 
 }  // namespace tango

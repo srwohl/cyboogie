@@ -303,6 +303,38 @@ void MockTangoDbClient::seed_fixture() {
             PropEntry{ "group/timeout", { "5000" }, true },
             PropEntry{ "group/mode", { "automatic" }, true },
         });
+    device_pipes_["sys/modbus/001"] = { "archive", "status" };
+    live_device_summary_["sys/modbus/001"] = LiveDeviceSummary{
+        .device_name = "sys/modbus/001",
+        .class_name = "Modbus",
+        .server_instance = "Modbus/tra1",
+        .db_host = "modbus-host.local",
+        .server_host = "modbus-host.local",
+        .dev_type = "IDL:Tango/Device_5:1.0",
+        .doc_url = "https://tango-controls.org/devices/modbus",
+        .state_name = "ON",
+        .status_text = "Device is running normally",
+        .started_date = "11-05-2026 at 22:12:09",
+        .stopped_date = "09-05-2026 at 08:27:06",
+        .server_version = 10,
+        .pid = 23620,
+        .ping_us = 5238,
+        .exported = true,
+        .polling_status = {
+            "Polled command name = State\n"
+            "Polling period (mS) = 250\n"
+            "Polling ring buffer depth = 10\n"
+            "Time needed for the last commands reading (mS) = 5.238\n"
+            "Data not updated since 114 mS\n"
+            "Delta between last records (in mS) = 250, 249, 250, 249",
+            "Polled command name = Status\n"
+            "Polling period (mS) = 250\n"
+            "Polling ring buffer depth = 10\n"
+            "Time needed for the last commands reading (mS) = 5.238\n"
+            "Data not updated since 114 mS\n"
+            "Delta between last records (in mS) = 250, 249, 250, 249",
+        },
+    };
     seed_device("PySerial/com1", "PySerial", "sys/serial/001", "PySerial", "serial-host.local",
         PropValues{
             PropEntry{ "description", { "Fixture PySerial device" }, true },
@@ -311,6 +343,23 @@ void MockTangoDbClient::seed_fixture() {
             PropEntry{ "labels", { "alpha", "beta" }, true },
             PropEntry{ "owner", { "controls" }, true },
         });
+    device_pipes_["sys/serial/001"] = { "serial_in" };
+    live_device_summary_["sys/serial/001"] = LiveDeviceSummary{
+        .device_name = "sys/serial/001",
+        .class_name = "PySerial",
+        .server_instance = "PySerial/com1",
+        .db_host = "serial-host.local",
+        .server_host = "serial-host.local",
+        .dev_type = "IDL:Tango/Device_5:1.0",
+        .state_name = "STANDBY",
+        .status_text = "Serial device waiting for requests",
+        .started_date = "10-05-2026 at 09:00:00",
+        .stopped_date = "",
+        .server_version = 10,
+        .pid = 14520,
+        .ping_us = 4120,
+        .exported = true,
+    };
     seed_device("TangoTest/test", "TangoTest", "sys/test/001", "TangoTest", "test-host.local",
         PropValues{
             PropEntry{ "description", { "Fixture TangoTest device" }, true },
@@ -319,6 +368,23 @@ void MockTangoDbClient::seed_fixture() {
             PropEntry{ "calibration", { "1.0", "1.1", "1.2" }, true },
             PropEntry{ "labels", { "gamma", "delta" }, true },
         });
+    device_pipes_["sys/test/001"] = { "state" };
+    live_device_summary_["sys/test/001"] = LiveDeviceSummary{
+        .device_name = "sys/test/001",
+        .class_name = "TangoTest",
+        .server_instance = "TangoTest/test",
+        .db_host = "test-host.local",
+        .server_host = "test-host.local",
+        .dev_type = "IDL:Tango/Device_5:1.0",
+        .state_name = "ON",
+        .status_text = "TangoTest fixture online",
+        .started_date = "12-05-2026 at 12:00:00",
+        .stopped_date = "",
+        .server_version = 10,
+        .pid = 25100,
+        .ping_us = 3100,
+        .exported = true,
+    };
 
     seed_class("Modbus",
         PropValues{
@@ -366,6 +432,38 @@ void MockTangoDbClient::seed_fixture() {
     device_alias_to_name_["backup_device"] = "sys/test/001";
     attribute_alias_to_name_["temperature_alias"] = "sys/modbus/001/temperature";
     attribute_alias_to_name_["state_alias"] = "sys/test/001/state";
+
+    device_attr_props_["sys/modbus/001"] = {
+        AttrPropEntry{
+            "temperature",
+            {
+                PropEntry{ "label", { "Temperature" }, true },
+                PropEntry{ "unit", { "C" }, true },
+                PropEntry{ "rel_change", { "0.5" }, true },
+                PropEntry{ "archive_period", { "5000" }, true },
+                PropEntry{ "event_period", { "1000" }, true },
+            },
+        },
+        AttrPropEntry{
+            "voltage",
+            {
+                PropEntry{ "label", { "Voltage" }, true },
+                PropEntry{ "unit", { "V" }, true },
+                PropEntry{ "archive_rel_change", { "0.1" }, true },
+                PropEntry{ "archive_period", { "10000" }, true },
+            },
+        },
+    };
+    class_attr_props_["Modbus"] = {
+        AttrPropEntry{
+            "temperature",
+            {
+                PropEntry{ "label", { "Temperature" }, true },
+                PropEntry{ "unit", { "C" }, true },
+                PropEntry{ "rel_change", { "1.0" }, true },
+            },
+        },
+    };
 }
 
 DbResult<std::vector<std::string>> MockTangoDbClient::get_server_name_list() {
@@ -549,6 +647,14 @@ DbResult<std::string> MockTangoDbClient::get_device_host(const std::string& devi
     return it->second;
 }
 
+DbResult<TangoDbClient::LiveDeviceSummary> MockTangoDbClient::get_live_device_summary(
+    const std::string& device_name) {
+    const auto it = live_device_summary_.find(device_name);
+    if (it == live_device_summary_.end())
+        return DbError{ "Device not found: " + device_name };
+    return it->second;
+}
+
 DbResult<bool> MockTangoDbClient::device_exists(const std::string& device_name) {
     return device_class_by_name_.find(device_name) != device_class_by_name_.end();
 }
@@ -610,6 +716,141 @@ DbVoidResult MockTangoDbClient::delete_object_properties(const std::string& obje
     if (keys.empty()) return std::nullopt;
     ++delete_calls_;
     record_delete(object_properties_, object_history_, object, keys);
+    return std::nullopt;
+}
+
+// ── Attribute property mock implementation ────────────────────────────────────
+
+void MockTangoDbClient::seed_attr_props(const std::string& owner, const AttrPropList& attrs) {
+    device_attr_props_[owner] = attrs;
+}
+
+// Returns attribute names stored for the given owner key.
+static std::vector<std::string> attr_names_from(
+    const std::unordered_map<std::string, TangoDbClient::AttrPropList>& store,
+    const std::string& owner) {
+    auto it = store.find(owner);
+    if (it == store.end()) return {};
+    std::vector<std::string> names;
+    names.reserve(it->second.size());
+    for (const auto& e : it->second)
+        names.push_back(e.attr_name);
+    return names;
+}
+
+// Returns the subset of stored entries whose attr_name is in attr_names.
+static TangoDbClient::AttrPropList attr_props_for(
+    const std::unordered_map<std::string, TangoDbClient::AttrPropList>& store,
+    const std::string& owner,
+    const std::vector<std::string>& attr_names) {
+    auto it = store.find(owner);
+    if (it == store.end()) return {};
+    TangoDbClient::AttrPropList result;
+    for (const auto& name : attr_names)
+        for (const auto& entry : it->second)
+            if (entry.attr_name == name) { result.push_back(entry); break; }
+    return result;
+}
+
+// Upserts attrs into the store (merges props for existing attributes).
+static void put_attrs(
+    std::unordered_map<std::string, TangoDbClient::AttrPropList>& store,
+    const std::string& owner, const TangoDbClient::AttrPropList& attrs) {
+    auto& list = store[owner];
+    for (const auto& ae : attrs) {
+        bool found = false;
+        for (auto& existing : list) {
+            if (existing.attr_name != ae.attr_name) continue;
+            for (const auto& pe : ae.props) {
+                bool pf = false;
+                for (auto& ep : existing.props) {
+                    if (ep.name == pe.name) { ep = pe; pf = true; break; }
+                }
+                if (!pf) existing.props.push_back(pe);
+            }
+            found = true;
+            break;
+        }
+        if (!found) list.push_back(ae);
+    }
+}
+
+// Removes entries whose attr_name is in attr_names.
+static void delete_attrs(
+    std::unordered_map<std::string, TangoDbClient::AttrPropList>& store,
+    const std::string& owner, const std::vector<std::string>& attr_names) {
+    auto it = store.find(owner);
+    if (it == store.end()) return;
+    auto& list = it->second;
+    list.erase(std::remove_if(list.begin(), list.end(),
+        [&](const TangoDbClient::AttrPropEntry& e) {
+            return std::find(attr_names.begin(), attr_names.end(), e.attr_name)
+                   != attr_names.end();
+        }), list.end());
+}
+
+DbResult<std::vector<std::string>> MockTangoDbClient::get_device_attribute_list(
+    const std::string& device) {
+    return attr_names_from(device_attr_props_, device);
+}
+
+DbResult<std::vector<std::string>> MockTangoDbClient::get_live_attribute_names(
+    const std::string&) {
+    return DbError{ "device offline" };
+}
+
+DbResult<std::vector<std::string>> MockTangoDbClient::get_live_command_names(
+    const std::string&) {
+    return DbError{ "device offline" };
+}
+
+DbResult<std::vector<std::string>> MockTangoDbClient::get_device_pipe_list(
+    const std::string& device) {
+    const auto it = device_pipes_.find(device);
+    if (it == device_pipes_.end()) return std::vector<std::string>{};
+    return unique_sorted(it->second);
+}
+
+DbResult<TangoDbClient::AttrPropList> MockTangoDbClient::get_device_attribute_properties(
+    const std::string& device, const std::vector<std::string>& attr_names) {
+    return attr_props_for(device_attr_props_, device, attr_names);
+}
+
+DbVoidResult MockTangoDbClient::put_device_attribute_properties(
+    const std::string& device, const AttrPropList& attrs) {
+    ++put_calls_;
+    put_attrs(device_attr_props_, device, attrs);
+    return std::nullopt;
+}
+
+DbVoidResult MockTangoDbClient::delete_device_attribute_properties(
+    const std::string& device, const std::vector<std::string>& attr_names) {
+    ++delete_calls_;
+    delete_attrs(device_attr_props_, device, attr_names);
+    return std::nullopt;
+}
+
+DbResult<std::vector<std::string>> MockTangoDbClient::get_class_attribute_list(
+    const std::string& class_name) {
+    return attr_names_from(class_attr_props_, class_name);
+}
+
+DbResult<TangoDbClient::AttrPropList> MockTangoDbClient::get_class_attribute_properties(
+    const std::string& class_name, const std::vector<std::string>& attr_names) {
+    return attr_props_for(class_attr_props_, class_name, attr_names);
+}
+
+DbVoidResult MockTangoDbClient::put_class_attribute_properties(
+    const std::string& class_name, const AttrPropList& attrs) {
+    ++put_calls_;
+    put_attrs(class_attr_props_, class_name, attrs);
+    return std::nullopt;
+}
+
+DbVoidResult MockTangoDbClient::delete_class_attribute_properties(
+    const std::string& class_name, const std::vector<std::string>& attr_names) {
+    ++delete_calls_;
+    delete_attrs(class_attr_props_, class_name, attr_names);
     return std::nullopt;
 }
 

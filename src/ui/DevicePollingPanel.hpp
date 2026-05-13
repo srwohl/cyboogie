@@ -3,8 +3,8 @@
 namespace tango {
 struct AppState;
 
-// Loads polled_attr + polled_cmd for the focused device into state.polling_table
-// and renders a generic task table. The renderer knows nothing about polling.
+// Renders the editable polling configuration panel (Attributes / Commands / Settings tabs).
+// Reads and writes polled_attr, polled_cmd, poll_ring_depth, poll_old_factor via PollingState.
 void render_polling_panel(AppState& state);
 
 }  // namespace tango

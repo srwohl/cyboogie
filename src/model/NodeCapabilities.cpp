@@ -301,9 +301,10 @@ NodeCapabilities capabilities_for(const NodeData& node, bool read_only) noexcept
         // AttributeConfig, Pipe) that have their own write controls.
         // No property surface; no tree-node write ops.
         if constexpr (std::is_same_v<T, DevicePollingTaskNode>
-                   || std::is_same_v<T, DeviceEventsTaskNode>
+                   || std::is_same_v<T, DeviceEventTaskNode>
                    || std::is_same_v<T, DeviceAttributeConfigTaskNode>
                    || std::is_same_v<T, DeviceLoggingTaskNode>
+                   || std::is_same_v<T, DevicePipeTaskNode>
                    || std::is_same_v<T, ClassAttributeConfigTaskNode>)
             return c;  // all false
 

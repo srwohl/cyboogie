@@ -8,7 +8,6 @@ namespace tango {
 
 struct NavEntry {
     int         tab{ 0 };
-    int         node_idx{ -1 };
     std::string display_path;
     std::string stable_path_id;
     std::vector<std::string> reveal_path_ids;

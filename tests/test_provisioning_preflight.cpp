@@ -21,7 +21,7 @@ static ProvisioningState run(const char* server, const char* instance,
         ps.server_not_running_yet = true;
         std::strncpy(ps.manual_class_name, klass, sizeof(ps.manual_class_name) - 1);
     }
-    ProvisioningService{}.run_preflight(state, ps);
+    run_provisioning_preflight(state, ps);
     return ps;
 }
 
@@ -144,14 +144,13 @@ TEST_CASE("Preflight does not pass when connection is absent", "[preflight]") {
 
 // ---------- template save/apply ----------
 
-TEST_CASE("ProvisioningService save and apply template round-trips server and class", "[provisioning]") {
+TEST_CASE("provisioning template save and apply round-trips server and class", "[provisioning]") {
     ProvisioningState ps{};
     std::strncpy(ps.server_name, "Modbus", sizeof(ps.server_name) - 1);
     ps.server_not_running_yet = true;
     std::strncpy(ps.manual_class_name, "Modbus", sizeof(ps.manual_class_name) - 1);
 
-    ProvisioningService svc;
-    svc.save_template(ps, "my-template");
+    save_provisioning_template(ps, "my-template");
     REQUIRE(ps.templates.size() == 1);
     CHECK(ps.templates[0].name == "my-template");
     CHECK(ps.templates[0].server_name == "Modbus");
@@ -160,13 +159,12 @@ TEST_CASE("ProvisioningService save and apply template round-trips server and cl
     // Reset form and apply
     std::memset(ps.server_name, 0, sizeof(ps.server_name));
     std::memset(ps.manual_class_name, 0, sizeof(ps.manual_class_name));
-
-    svc.apply_template(ps, 0);
+    apply_provisioning_template(ps, 0);
     CHECK(std::string(ps.server_name) == "Modbus");
     CHECK(std::string(ps.manual_class_name) == "Modbus");
 }
 
-TEST_CASE("ProvisioningService save template with clone source enables clone on apply", "[provisioning]") {
+TEST_CASE("provisioning template with clone source enables clone on apply", "[provisioning]") {
     ProvisioningState ps{};
     std::strncpy(ps.server_name, "Srv", sizeof(ps.server_name) - 1);
     std::strncpy(ps.manual_class_name, "Cls", sizeof(ps.manual_class_name) - 1);
@@ -174,31 +172,30 @@ TEST_CASE("ProvisioningService save template with clone source enables clone on 
     ps.clone_enabled = true;
     std::strncpy(ps.clone_source, "dom/fam/src", sizeof(ps.clone_source) - 1);
 
-    ProvisioningService svc;
-    svc.save_template(ps, "clone-tmpl");
+    save_provisioning_template(ps, "clone-tmpl");
     REQUIRE(ps.templates.size() == 1);
     CHECK(ps.templates[0].source_device == "dom/fam/src");
 
     ProvisioningState ps2{};
     ps2.templates = ps.templates;
-    svc.apply_template(ps2, 0);
+    apply_provisioning_template(ps2, 0);
     CHECK(ps2.clone_enabled);
     CHECK(std::string(ps2.clone_source) == "dom/fam/src");
 }
 
-TEST_CASE("ProvisioningService apply_template with out-of-range index is a no-op", "[provisioning]") {
+TEST_CASE("apply_provisioning_template with out-of-range index is a no-op", "[provisioning]") {
     ProvisioningState ps{};
     std::strncpy(ps.server_name, "Original", sizeof(ps.server_name) - 1);
-    ProvisioningService{}.apply_template(ps, 5);
+    apply_provisioning_template(ps, 5);
     CHECK(std::string(ps.server_name) == "Original");
 }
 
-TEST_CASE("ProvisioningService reset preserves templates", "[provisioning]") {
+TEST_CASE("reset_provisioning preserves templates", "[provisioning]") {
     ProvisioningState ps{};
     std::strncpy(ps.server_name, "Srv", sizeof(ps.server_name) - 1);
     ps.templates.push_back({"tmpl", "Srv", "Cls", ""});
 
-    ProvisioningService{}.reset(ps);
+    reset_provisioning(ps);
     CHECK(std::string(ps.server_name) == "");
     REQUIRE(ps.templates.size() == 1);
     CHECK(ps.templates[0].name == "tmpl");

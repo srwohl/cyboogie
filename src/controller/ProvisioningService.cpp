@@ -148,19 +148,19 @@ bool validate_device_name_format(const std::string& name) {
 
 }  // namespace
 
-void ProvisioningService::reset(ProvisioningState& ps) const {
+void reset_provisioning(ProvisioningState& ps) {
     std::vector<ProvisioningState::CloneTemplate> saved = std::move(ps.templates);
     ps = ProvisioningState{};
     ps.templates = std::move(saved);
 }
 
-void ProvisioningService::initialize(AppState& state, ProvisioningState& ps) const {
+void initialize_provisioning(AppState& state, ProvisioningState& ps) {
     if (ps.initialized) return;
-    load_servers(state, ps);
+    load_provisioning_servers(state, ps);
     ps.initialized = true;
 }
 
-void ProvisioningService::load_servers(AppState& state, ProvisioningState& ps) const {
+void load_provisioning_servers(AppState& state, ProvisioningState& ps) {
     if (!state.db_client) return;
     auto r = state.db_client->get_server_name_list();
     if (is_error(r)) {
@@ -172,7 +172,7 @@ void ProvisioningService::load_servers(AppState& state, ProvisioningState& ps) c
     std::sort(ps.servers.begin(), ps.servers.end());
 }
 
-void ProvisioningService::load_instances(AppState& state, ProvisioningState& ps) const {
+void load_provisioning_instances(AppState& state, ProvisioningState& ps) {
     ps.instances.clear();
     ps.selected_instance  = -1;
     ps.classes.clear();
@@ -212,7 +212,7 @@ void ProvisioningService::load_instances(AppState& state, ProvisioningState& ps)
     }
 }
 
-void ProvisioningService::load_classes(AppState& state, ProvisioningState& ps) const {
+void load_provisioning_classes(AppState& state, ProvisioningState& ps) {
     ps.classes.clear();
     ps.selected_class     = -1;
     ps.existing_devices.clear();
@@ -262,15 +262,15 @@ void ProvisioningService::load_classes(AppState& state, ProvisioningState& ps) c
 
     if (!ps.classes.empty()) {
         ps.selected_class = 0;
-        load_clone_candidates(state, ps, server, ps.classes[0]);
+        load_provisioning_clone_candidates(state, ps, server, ps.classes[0]);
     }
     ps.server_connected = true;
     ps.classes_loaded   = true;
 }
 
-void ProvisioningService::load_clone_candidates(AppState& state, ProvisioningState& ps,
-                                                 const std::string& server_name,
-                                                 const std::string& klass) const {
+void load_provisioning_clone_candidates(AppState& state, ProvisioningState& ps,
+                                        const std::string& server_name,
+                                        const std::string& klass) {
     ps.clone_candidates.clear();
     ps.source_autocomplete.clear();
     ps.selected_clone_source = -1;
@@ -300,8 +300,8 @@ void ProvisioningService::load_clone_candidates(AppState& state, ProvisioningSta
     }
 }
 
-void ProvisioningService::load_source_autocomplete(AppState& state, ProvisioningState& ps,
-                                                    const std::string& server_name) const {
+void load_provisioning_source_autocomplete(AppState& state, ProvisioningState& ps,
+                                           const std::string& server_name) {
     ps.source_autocomplete.clear();
     if (!state.db_client || server_name.empty()) return;
 
@@ -322,7 +322,7 @@ void ProvisioningService::load_source_autocomplete(AppState& state, Provisioning
     std::sort(ps.source_autocomplete.begin(), ps.source_autocomplete.end());
 }
 
-void ProvisioningService::run_preflight(AppState& state, ProvisioningState& ps) const {
+void run_provisioning_preflight(AppState& state, ProvisioningState& ps) {
     ps.preflight_checks.clear();
     ps.preflight_passed = false;
     ps.preflight_ran    = true;
@@ -374,7 +374,7 @@ void ProvisioningService::run_preflight(AppState& state, ProvisioningState& ps) 
                                        [](const auto& c) { return c.passed; });
 }
 
-void ProvisioningService::register_device(AppState& state, ProvisioningState& ps) const {
+void register_provisioning_device(AppState& state, ProvisioningState& ps) {
     ps.last_create_result.reset();
     ProvisioningState::PostCreateSummary summary;
 
@@ -492,10 +492,10 @@ void ProvisioningService::register_device(AppState& state, ProvisioningState& ps
         ps.message_is_error = false;
 
         if (state.trees[1]) state.trees[1]->refresh();
-        load_servers(state, ps);
-        load_instances(state, ps);
+        load_provisioning_servers(state, ps);
+        load_provisioning_instances(state, ps);
         if (ps.server_connected && !ps.server_not_running_yet) {
-            load_classes(state, ps);
+            load_provisioning_classes(state, ps);
         }
         std::memset(ps.device_name,   0, sizeof(ps.device_name));
         std::memset(ps.clone_source,  0, sizeof(ps.clone_source));
@@ -513,7 +513,7 @@ void ProvisioningService::register_device(AppState& state, ProvisioningState& ps
     ps.last_create_result = summary;
 }
 
-void ProvisioningService::save_template(ProvisioningState& ps, const std::string& name) const {
+void save_provisioning_template(ProvisioningState& ps, const std::string& name) {
     if (name.empty()) return;
     std::string server = ps.server_name;
     std::string klass;
@@ -534,7 +534,7 @@ void ProvisioningService::save_template(ProvisioningState& ps, const std::string
     ps.templates.push_back({ name, server, klass, source });
 }
 
-void ProvisioningService::apply_template(ProvisioningState& ps, int idx) const {
+void apply_provisioning_template(ProvisioningState& ps, int idx) {
     if (idx < 0 || idx >= static_cast<int>(ps.templates.size())) return;
     const auto& t = ps.templates[static_cast<size_t>(idx)];
     std::strncpy(ps.server_name,        t.server_name.c_str(),  sizeof(ps.server_name)        - 1);

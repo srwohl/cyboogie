@@ -80,51 +80,6 @@ res_props_to_pairs(const std::vector<ResProperty>& props) {
     return result;
 }
 
-// Stage all queued apply_entries + remove_keys into pi.dirty_rows.
-// Does NOT call apply_all_dirty — the operator uses Ctrl+S / Apply all.
-static void stage_import(AppState& state) {
-    auto& ds = state.diff_state;
-    auto& pi = state.property_inspector;
-
-    // Update existing dirty rows
-    for (const auto& [key, vals] : ds.apply_entries) {
-        bool found = false;
-        for (auto& dr : pi.dirty_rows) {
-            if (dr.original_key == key || dr.key == key) {
-                dr.values = vals;
-                dr.dirty  = true;
-                dr.error.clear();
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
-            // New property not yet in the set — append a synthetic dirty row.
-            // entry_idx = -1 means no PropertySet mirror; apply_all_dirty picks
-            // it up via the dirty flag without needing an index.
-            DirtyPropRow nr;
-            nr.entry_idx     = -1;
-            nr.original_key  = key;
-            nr.key           = key;
-            nr.values        = vals;
-            nr.dirty         = true;
-            pi.dirty_rows.push_back(std::move(nr));
-        }
-    }
-
-    // Stage deletions for keys that are in DB but not in import
-    for (const auto& key : ds.remove_keys) {
-        for (auto& dr : pi.dirty_rows) {
-            if (dr.original_key == key || dr.key == key) {
-                dr.marked_deleted = true;
-                dr.dirty          = true;
-                dr.error.clear();
-                break;
-            }
-        }
-    }
-}
-
 // ── Line-level diff helpers ───────────────────────────────────────────────────
 
 static std::vector<std::string_view> split_lines(std::string_view sv) {
@@ -225,15 +180,60 @@ static void render_side_right(const std::vector<SideBySideRow>& rows) {
 
 }  // namespace
 
+// Stage all queued apply_entries + remove_keys into pi.dirty_rows.
+// Does NOT call apply_all_dirty — the operator uses Ctrl+S / Apply all.
+void stage_diff_as_dirty(AppState& state) {
+    auto& ds = state.diff_state;
+    auto& pi = state.property_inspector;
+
+    // Update existing dirty rows
+    for (const auto& [key, vals] : ds.apply_entries) {
+        bool found = false;
+        for (auto& dr : pi.dirty_rows) {
+            if (dr.original_key == key || dr.key == key) {
+                dr.values = vals;
+                dr.dirty  = true;
+                dr.error.clear();
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            // New property not yet in the set — append a synthetic dirty row.
+            // entry_idx = -1 means no PropertySet mirror; apply_all_dirty picks
+            // it up via the dirty flag without needing an index.
+            DirtyPropRow nr;
+            nr.entry_idx     = -1;
+            nr.original_key  = key;
+            nr.key           = key;
+            nr.values        = vals;
+            nr.dirty         = true;
+            pi.dirty_rows.push_back(std::move(nr));
+        }
+    }
+
+    // Stage deletions for keys that are in DB but not in import
+    for (const auto& key : ds.remove_keys) {
+        for (auto& dr : pi.dirty_rows) {
+            if (dr.original_key == key || dr.key == key) {
+                dr.marked_deleted = true;
+                dr.dirty          = true;
+                dr.error.clear();
+                break;
+            }
+        }
+    }
+
+    ds.open = false;
+    ds.just_opened = false;
+}
+
 // ─── Entry point (a): clipboard import ────────────────────────────────────────
 
-void open_diff_import(AppState& state) {
+void open_diff_import_text(AppState& state, const std::string& content) {
     auto& ds = state.diff_state;
     auto& pi = state.property_inspector;
     if (!pi.loader) return;
-
-    const char* clip = ImGui::GetClipboardText();
-    const std::string content = clip ? clip : "";
 
     if (content.empty()) {
         ds.error = "Clipboard is empty";
@@ -264,6 +264,11 @@ void open_diff_import(AppState& state) {
     ds.can_apply    = !state.read_only && pi.loader.has_value();
     ds.open         = true;
     ds.just_opened  = true;
+}
+
+void open_diff_import(AppState& state) {
+    const char* clip = ImGui::GetClipboardText();
+    open_diff_import_text(state, clip ? clip : "");
 }
 
 // ─── Entry point (c): file compare ────────────────────────────────────────────
@@ -399,13 +404,12 @@ void render_diff_panel(AppState& state) {
     const float btn_w = ds.can_apply ? 200.f : 60.f;
     ImGui::SetCursorPosX(ImGui::GetContentRegionMax().x - btn_w);
 
-    if (ds.can_apply) {
-        ImGui::PushStyleColor(ImGuiCol_Button, theme::ok);
-        if (ImGui::SmallButton("Stage changes")) {
-            stage_import(state);
-            ImGui::CloseCurrentPopup();
-            ds.open = false;
-        }
+        if (ds.can_apply) {
+            ImGui::PushStyleColor(ImGuiCol_Button, theme::ok);
+            if (ImGui::SmallButton("Stage changes")) {
+                stage_diff_as_dirty(state);
+                ImGui::CloseCurrentPopup();
+            }
         ImGui::PopStyleColor();
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Marks changes as dirty in the inspector.\nUse Apply all (Ctrl+S) to commit to the database.");

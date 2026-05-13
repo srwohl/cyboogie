@@ -1,39 +1,61 @@
 #include "BulkActionPlanner.hpp"
 
+#include <type_traits>
 #include <sstream>
 
-#include "model/NodeTypes.hpp"
+#include "model/NodeTraits.hpp"
 
 namespace tango {
 
-BulkScope BulkActionPlanner::plan(const SelectionSet& selection) const {
+BulkScope plan_bulk_selection(const SelectionSet& selection) {
     BulkScope scope;
     if (selection.empty()) return scope;
 
-    const auto instances   = selection.instances();
-    const auto devices     = selection.devices();
-    const auto classes     = selection.classes();
-    const auto free_props  = selection.free_properties();
-    const auto prop_objs   = selection.free_property_objects();
+    std::vector<InstanceSelection> instances;
+    std::vector<DeviceSelection>   devices;
 
-    scope.instance_count        = static_cast<int>(instances.size());
-    scope.device_count          = static_cast<int>(devices.size());
-    scope.class_count           = static_cast<int>(classes.size());
-    scope.free_property_count   = static_cast<int>(free_props.size() + prop_objs.size());
-    scope.total_count           = selection.count();
+    scope.total_count = selection.count();
+    for (const auto& item : selection.items()) {
+        if (const auto group = selection_group_for(item.data)) {
+            switch (*group) {
+            case SelectionGroup::Instance:
+                ++scope.instance_count;
+                break;
+            case SelectionGroup::Device:
+                ++scope.device_count;
+                break;
+            case SelectionGroup::Class:
+                ++scope.class_count;
+                break;
+            case SelectionGroup::FreeProperty:
+            case SelectionGroup::FreePropertyObject:
+                ++scope.free_property_count;
+                break;
+            }
+        }
 
-    for (const auto& item : instances) {
-        const auto& inst = std::get<InstanceNode>(item.data);
+        if (const auto target = selection_target_for(item.data)) {
+            std::visit(
+                [&](const auto& value) {
+                    using T = std::decay_t<decltype(value)>;
+                    if constexpr (std::is_same_v<T, InstanceSelection>) {
+                        instances.push_back(value);
+                    } else if constexpr (std::is_same_v<T, DeviceSelection>) {
+                        devices.push_back(value);
+                    }
+                },
+                *target);
+        }
+    }
+
+    for (const auto& inst : instances) {
         BulkInstanceGroup group;
         group.server_instance = inst.full_name();
         group.server_name     = inst.server_name;
         group.instance_name   = inst.instance_name;
-        for (const auto& dev_item : devices) {
-            if (std::holds_alternative<DeviceInServerNode>(dev_item.data)) {
-                const auto& d = std::get<DeviceInServerNode>(dev_item.data);
-                if (d.server_instance == inst.full_name())
-                    group.device_names.push_back(d.device_name);
-            }
+        for (const auto& dev : devices) {
+            if (dev.server_instance == inst.full_name())
+                group.device_names.push_back(dev.device_name);
         }
         scope.instance_groups.push_back(std::move(group));
     }

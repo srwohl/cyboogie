@@ -13,6 +13,8 @@
 #include "db/DbCache.hpp"
 #include "db/TangoDbClient.hpp"
 #include "model/DeviceClassList.hpp"
+#include "model/NodePresentation.hpp"
+#include "model/TaskNodeSpec.hpp"
 
 namespace tango {
 
@@ -50,6 +52,35 @@ NodeData root_node_for_tab(Tab tab) {
 
 }  // namespace
 
+namespace {
+
+LoadResult make_load_result(int parent_idx, std::uint64_t generation) {
+    LoadResult lr;
+    lr.parent_idx = parent_idx;
+    lr.generation = generation;
+    return lr;
+}
+
+TreeNode make_tree_node(NodeData data, std::string display_name, NodeIcon icon) {
+    TreeNode node;
+    node.data = std::move(data);
+    node.display_name = std::move(display_name);
+    node.icon = icon;
+    return node;
+}
+
+std::string build_display_path(const std::vector<TreeNode>& nodes, int parent_idx,
+                               const std::string& display_name) {
+    if (parent_idx < 0 || parent_idx >= static_cast<int>(nodes.size()) || display_name.empty())
+        return display_name;
+
+    const std::string& parent_path = nodes[static_cast<size_t>(parent_idx)].display_path;
+    if (parent_path.empty()) return display_name;
+    return parent_path + " > " + display_name;
+}
+
+}  // namespace
+
 void TreeModel::clear() {
     nodes_.clear();
     selected_.clear();
@@ -61,11 +92,29 @@ void TreeModel::clear() {
 
 int TreeModel::alloc_node(NodeData data, std::string display_name, NodeIcon icon, int parent_idx) {
     int idx = static_cast<int>(nodes_.size());
+    const std::string display_path = build_display_path(nodes_, parent_idx, display_name);
     TreeNode& node = nodes_.emplace_back();
     node.data = std::move(data);
     node.display_name = std::move(display_name);
+    node.display_path = display_path;
+    node.stable_path_id = stable_id_for(node.data);
     node.icon = icon;
+    node.index = idx;
     node.parent = parent_idx;
+    if (std::holds_alternative<DeviceInServerNode>(node.data)) {
+        int cur = parent_idx;
+        while (cur >= 0 && cur < static_cast<int>(nodes_.size())) {
+            const auto& ancestor = nodes_[static_cast<size_t>(cur)].data;
+            if (node.owning_instance_idx < 0 && std::holds_alternative<InstanceNode>(ancestor)) {
+                node.owning_instance_idx = cur;
+            }
+            if (node.owning_server_idx < 0 && std::holds_alternative<ServerNameNode>(ancestor)) {
+                node.owning_server_idx = cur;
+            }
+            if (node.owning_instance_idx >= 0 && node.owning_server_idx >= 0) break;
+            cur = nodes_[static_cast<size_t>(cur)].parent;
+        }
+    }
     if (parent_idx >= 0) nodes_[static_cast<size_t>(parent_idx)].children.push_back(idx);
     return idx;
 }
@@ -143,17 +192,40 @@ void TreeModel::dispatch_load(int idx) {
 }
 
 void TreeModel::sync_add_device_task_nodes(int parent_idx, std::string device_name) {
-    alloc_node(DevicePropertiesTaskNode{device_name},      "Properties",     NodeIcon::Device, parent_idx);
-    alloc_node(DevicePollingTaskNode{device_name},         "Polling",        NodeIcon::Device, parent_idx);
-    alloc_node(DeviceEventsTaskNode{device_name},          "Events",         NodeIcon::Device, parent_idx);
-    alloc_node(DeviceAttributeConfigTaskNode{device_name}, "Attribute config", NodeIcon::Device, parent_idx);
-    alloc_node(DeviceLoggingTaskNode{device_name},         "Logging",        NodeIcon::Device, parent_idx);
+    for (const auto& spec : all_task_specs()) {
+        if (!spec.in_tree || spec.parent != TaskParentKind::Device) continue;
+        alloc_node(make_task_node(spec, device_name), spec.label, spec.icon, parent_idx);
+    }
     // Access parent by index after all emplace_backs (references may have been invalidated).
     nodes_[static_cast<size_t>(parent_idx)].children_loaded = true;
     nodes_[static_cast<size_t>(parent_idx)].is_loading = false;
 }
 
 void TreeModel::set_filter(std::string_view filter) { filter_ = filter; }
+
+const TreeNode* TreeModel::node(int idx) const {
+    if (idx < 0 || idx >= static_cast<int>(nodes_.size())) return nullptr;
+    return &nodes_[static_cast<size_t>(idx)];
+}
+
+TreeNode* TreeModel::node(int idx) {
+    if (idx < 0 || idx >= static_cast<int>(nodes_.size())) return nullptr;
+    return &nodes_[static_cast<size_t>(idx)];
+}
+
+const TreeNode* TreeModel::node(std::string_view stable_path_id) const {
+    for (const auto& node : nodes_) {
+        if (node.stable_path_id == stable_path_id) return &node;
+    }
+    return nullptr;
+}
+
+TreeNode* TreeModel::node(std::string_view stable_path_id) {
+    for (auto& node : nodes_) {
+        if (node.stable_path_id == stable_path_id) return &node;
+    }
+    return nullptr;
+}
 
 bool TreeModel::is_selected(int idx) const {
     return std::find(selected_.begin(), selected_.end(), idx) != selected_.end();
@@ -179,126 +251,6 @@ void TreeModel::toggle_selected(int idx) {
 void TreeModel::clear_selection() {
     selected_.clear();
     focused_.reset();
-}
-
-static void collect_visible(const std::vector<TreeNode>& nodes, int idx, std::vector<int>& out) {
-    if (idx < 0 || idx >= static_cast<int>(nodes.size())) return;
-    out.push_back(idx);
-    const TreeNode& node = nodes[static_cast<size_t>(idx)];
-    if (!node.children.empty() || node.children_loaded) {
-        for (int child : node.children) collect_visible(nodes, child, out);
-    }
-}
-
-void TreeModel::move_focus(int delta) {
-    std::vector<int> visible;
-    visible.reserve(nodes_.size());
-    for (int child : nodes_[0].children) collect_visible(nodes_, child, visible);
-    if (visible.empty()) return;
-
-    int cur_pos = 0;
-    if (focused_) {
-        auto it = std::find(visible.begin(), visible.end(), *focused_);
-        if (it != visible.end()) cur_pos = static_cast<int>(it - visible.begin());
-    }
-    int new_pos = std::clamp(cur_pos + delta, 0, static_cast<int>(visible.size()) - 1);
-    set_selected(visible[static_cast<size_t>(new_pos)]);
-}
-
-std::string TreeModel::display_path(int idx) const {
-    if (idx < 0 || idx >= static_cast<int>(nodes_.size())) return {};
-    std::string path;
-    int cur = idx;
-    while (cur >= 0) {
-        const std::string& name = nodes_[static_cast<size_t>(cur)].display_name;
-        if (!name.empty()) path = path.empty() ? name : name + " > " + path;
-        cur = nodes_[static_cast<size_t>(cur)].parent;
-    }
-    return path;
-}
-
-std::string TreeModel::stable_node_path_id(int idx) const {
-    if (idx < 0 || idx >= static_cast<int>(nodes_.size())) return {};
-    const TreeNode& node = nodes_[static_cast<size_t>(idx)];
-    return std::visit(
-        [&](const auto& n) -> std::string {
-            using T = std::decay_t<decltype(n)>;
-            if constexpr (std::is_same_v<T, ServerRootNode>) return "server_root";
-            else if constexpr (std::is_same_v<T, CollectionRootNode>) return "collection_root";
-            else if constexpr (std::is_same_v<T, DeviceRootNode>) return "device_root";
-            else if constexpr (std::is_same_v<T, ClassRootNode>) return "class_root";
-            else if constexpr (std::is_same_v<T, AliasRootNode>) return "alias_root";
-            else if constexpr (std::is_same_v<T, AttributeAliasRootNode>) return "attribute_alias_root";
-            else if constexpr (std::is_same_v<T, FreePropertyRootNode>) return "free_property_root";
-            else if constexpr (std::is_same_v<T, ServerNameNode>) return "server:" + n.server_name;
-            else if constexpr (std::is_same_v<T, InstanceNode>) return "instance:" + n.full_name();
-            else if constexpr (std::is_same_v<T, ClassInServerNode>) return "server_class:" + n.server_instance + "/" + n.class_name;
-            else if constexpr (std::is_same_v<T, DeviceInServerNode>) return "server_device:" + n.device_name;
-            else if constexpr (std::is_same_v<T, DeviceDomainNode>) return "domain:" + n.domain_name;
-            else if constexpr (std::is_same_v<T, DeviceFamilyNode>) return "family:" + n.domain_name + "/" + n.family_name;
-            else if constexpr (std::is_same_v<T, DeviceMemberNode>) return "member:" + n.full_name();
-            else if constexpr (std::is_same_v<T, ClassNameNode>) return "class:" + n.class_name;
-            else if constexpr (std::is_same_v<T, DeviceInClassNode>) return "class_device:" + n.class_name + "/" + n.device_name;
-            else if constexpr (std::is_same_v<T, DeviceAliasNode>) return "alias:" + n.alias;
-            else if constexpr (std::is_same_v<T, AttributeAliasNode>) return "att_alias:" + n.alias;
-            else if constexpr (std::is_same_v<T, FreePropertyObjectNode>) return "object:" + n.object_name;
-            else if constexpr (std::is_same_v<T, FreePropertyNameNode>) return "property:" + n.object_name + "/" + n.property_name;
-            else if constexpr (std::is_same_v<T, DevicePropertiesTaskNode>)      return "device_props:" + n.device_name;
-            else if constexpr (std::is_same_v<T, DevicePollingTaskNode>)         return "device_polling:" + n.device_name;
-            else if constexpr (std::is_same_v<T, DeviceEventsTaskNode>)          return "device_events:" + n.device_name;
-            else if constexpr (std::is_same_v<T, DeviceAttributeConfigTaskNode>) return "device_attconf:" + n.device_name;
-            else if constexpr (std::is_same_v<T, DeviceLoggingTaskNode>)         return "device_logging:" + n.device_name;
-            else if constexpr (std::is_same_v<T, ClassPropertiesTaskNode>)       return "class_props:" + n.class_name;
-            else if constexpr (std::is_same_v<T, ClassAttributeConfigTaskNode>)  return "class_attconf:" + n.class_name;
-            else if constexpr (std::is_same_v<T, ErrorNode>) return "error:" + n.message;
-            else return display_path(idx);
-        },
-        node.data);
-}
-
-std::optional<int> TreeModel::find_by_stable_path_id(std::string_view stable_path_id) const {
-    for (int idx = 0; idx < static_cast<int>(nodes_.size()); ++idx) {
-        if (stable_node_path_id(idx) == stable_path_id) return idx;
-    }
-    return std::nullopt;
-}
-
-std::optional<int> TreeModel::find_by_display_path(std::string_view display_path) const {
-    for (int idx = 0; idx < static_cast<int>(nodes_.size()); ++idx) {
-        if (this->display_path(idx) == display_path) return idx;
-    }
-    return std::nullopt;
-}
-
-std::optional<int> TreeModel::find_owning_instance_for_device(int idx) const {
-    if (idx < 0 || idx >= static_cast<int>(nodes_.size())) return std::nullopt;
-    const TreeNode& node = nodes_[static_cast<size_t>(idx)];
-    if (!std::holds_alternative<DeviceInServerNode>(node.data)) return std::nullopt;
-    const auto& dev = std::get<DeviceInServerNode>(node.data);
-
-    for (int i = 0; i < static_cast<int>(nodes_.size()); ++i) {
-        const TreeNode& candidate = nodes_[static_cast<size_t>(i)];
-        if (!std::holds_alternative<InstanceNode>(candidate.data)) continue;
-        const auto& inst = std::get<InstanceNode>(candidate.data);
-        if (inst.full_name() == dev.server_instance) return i;
-    }
-    return std::nullopt;
-}
-
-std::optional<int> TreeModel::find_owning_server_for_device(int idx) const {
-    auto owning_instance = find_owning_instance_for_device(idx);
-    if (!owning_instance) return std::nullopt;
-    const TreeNode& instance_node = nodes_[static_cast<size_t>(*owning_instance)];
-    if (!std::holds_alternative<InstanceNode>(instance_node.data)) return std::nullopt;
-    const auto& inst = std::get<InstanceNode>(instance_node.data);
-
-    for (int i = 0; i < static_cast<int>(nodes_.size()); ++i) {
-        const TreeNode& candidate = nodes_[static_cast<size_t>(i)];
-        if (!std::holds_alternative<ServerNameNode>(candidate.data)) continue;
-        const auto& server = std::get<ServerNameNode>(candidate.data);
-        if (server.server_name == inst.server_name) return i;
-    }
-    return std::nullopt;
 }
 
 void TreeModel::enqueue_result(LoadResult r) {
@@ -331,7 +283,7 @@ void TreeModel::async_load_list(int parent_idx, std::string cache_key, std::chro
                         key = std::move(cache_key), ttl,
                         fetch = std::move(fetch),
                         make_node = std::move(make_node)]() mutable {
-        LoadResult lr{ .parent_idx = parent_idx, .generation = gen };
+        LoadResult lr = make_load_result(parent_idx, gen);
         std::vector<std::string> items;
         bool have_data = false;
 
@@ -393,7 +345,7 @@ void TreeModel::async_load_servers(int parent_idx) {
             return true;
         },
         [](const std::string& s) -> TreeNode {
-            return { .data = ServerNameNode{s}, .display_name = s, .icon = NodeIcon::Server };
+            return make_tree_node(ServerNameNode{ s }, s, NodeIcon::Server);
         });
 }
 
@@ -406,7 +358,7 @@ void TreeModel::async_load_instances(int parent_idx, std::string server_name) {
             return true;
         },
         [server_name](const std::string& inst) -> TreeNode {
-            return { .data = InstanceNode{server_name, inst}, .display_name = inst, .icon = NodeIcon::Instance };
+            return make_tree_node(InstanceNode{ server_name, inst }, inst, NodeIcon::Instance);
         });
 }
 
@@ -415,7 +367,7 @@ void TreeModel::async_load_classes(int parent_idx, std::string server_instance) 
     const bool bypass = bypass_cache_;
     dispatcher_.submit(
         [this, parent_idx, server_instance = std::move(server_instance), gen, bypass]() {
-            LoadResult lr{ .parent_idx = parent_idx, .generation = gen };
+            LoadResult lr = make_load_result(parent_idx, gen);
             const std::string key = "device_class_list:" + server_instance;
             std::vector<std::string> raw;
             bool have_data = false;
@@ -436,9 +388,10 @@ void TreeModel::async_load_classes(int parent_idx, std::string server_instance) 
 
             auto classes = classes_from_device_class_list(raw);
             std::sort(classes.begin(), classes.end());
-            for (const auto& cls : classes)
-                lr.new_nodes.push_back({ .data = ClassInServerNode{server_instance, cls},
-                                         .display_name = cls, .icon = NodeIcon::Class });
+            for (const auto& cls : classes) {
+                lr.new_nodes.push_back(
+                    make_tree_node(ClassInServerNode{ server_instance, cls }, cls, NodeIcon::Class));
+            }
             enqueue_result(std::move(lr));
         });
 }
@@ -449,7 +402,7 @@ void TreeModel::async_load_devices_in_server_class(int parent_idx, std::string s
     const bool bypass = bypass_cache_;
     dispatcher_.submit([this, parent_idx, server_instance = std::move(server_instance),
                         class_name = std::move(class_name), gen, bypass]() {
-        LoadResult lr{ .parent_idx = parent_idx, .generation = gen };
+        LoadResult lr = make_load_result(parent_idx, gen);
         const std::string key = "device_class_list:" + server_instance;
         std::vector<std::string> raw;
         bool have_data = false;
@@ -470,9 +423,10 @@ void TreeModel::async_load_devices_in_server_class(int parent_idx, std::string s
 
         auto devices = devices_for_class(raw, class_name);
         std::sort(devices.begin(), devices.end());
-        for (const auto& device : devices)
-            lr.new_nodes.push_back({ .data = DeviceInServerNode{device, server_instance, class_name},
-                                     .display_name = device, .icon = NodeIcon::Device });
+        for (const auto& device : devices) {
+            lr.new_nodes.push_back(make_tree_node(
+                DeviceInServerNode{ device, server_instance, class_name }, device, NodeIcon::Device));
+        }
         enqueue_result(std::move(lr));
     });
 }
@@ -487,7 +441,7 @@ void TreeModel::async_load_domains(int parent_idx) {
             return true;
         },
         [](const std::string& domain) -> TreeNode {
-            return { .data = DeviceDomainNode{domain}, .display_name = domain, .icon = NodeIcon::Server };
+            return make_tree_node(DeviceDomainNode{ domain }, domain, NodeIcon::Server);
         });
 }
 
@@ -501,7 +455,8 @@ void TreeModel::async_load_families(int parent_idx, std::string domain_name) {
             return true;
         },
         [domain_name](const std::string& family) -> TreeNode {
-            return { .data = DeviceFamilyNode{domain_name, family}, .display_name = family, .icon = NodeIcon::Instance };
+            return make_tree_node(DeviceFamilyNode{ domain_name, family }, family,
+                                  NodeIcon::Instance);
         });
 }
 
@@ -517,8 +472,8 @@ void TreeModel::async_load_members(int parent_idx, std::string domain_name, std:
             return true;
         },
         [domain_name, family_name](const std::string& member) -> TreeNode {
-            return { .data = DeviceMemberNode{domain_name, family_name, member},
-                     .display_name = member, .icon = NodeIcon::Device };
+            return make_tree_node(
+                DeviceMemberNode{ domain_name, family_name, member }, member, NodeIcon::Device);
         });
 }
 
@@ -526,7 +481,7 @@ void TreeModel::async_load_class_names(int parent_idx) {
     const auto gen = generation_;
     const bool bypass = bypass_cache_;
     dispatcher_.submit([this, parent_idx, gen, bypass]() {
-        LoadResult lr{ .parent_idx = parent_idx, .generation = gen };
+        LoadResult lr = make_load_result(parent_idx, gen);
         const std::string key = "all_classes";
         std::vector<std::string> classes;
         bool have_data = false;
@@ -559,8 +514,9 @@ void TreeModel::async_load_class_names(int parent_idx) {
         }
 
         std::sort(classes.begin(), classes.end());
-        for (const auto& cls : classes)
-            lr.new_nodes.push_back({ .data = ClassNameNode{cls}, .display_name = cls, .icon = NodeIcon::Class });
+        for (const auto& cls : classes) {
+            lr.new_nodes.push_back(make_tree_node(ClassNameNode{ cls }, cls, NodeIcon::Class));
+        }
         enqueue_result(std::move(lr));
     });
 }
@@ -569,7 +525,7 @@ void TreeModel::async_load_devices_for_class(int parent_idx, std::string class_n
     const auto gen = generation_;
     const bool bypass = bypass_cache_;
     dispatcher_.submit([this, parent_idx, class_name = std::move(class_name), gen, bypass]() {
-        LoadResult lr{ .parent_idx = parent_idx, .generation = gen };
+        LoadResult lr = make_load_result(parent_idx, gen);
         const std::string key = "class_devices:" + class_name;
         std::vector<std::string> devices;
         bool have_data = false;
@@ -602,9 +558,10 @@ void TreeModel::async_load_devices_for_class(int parent_idx, std::string class_n
         }
 
         std::sort(devices.begin(), devices.end());
-        for (const auto& device : devices)
-            lr.new_nodes.push_back({ .data = DeviceInClassNode{class_name, device},
-                                     .display_name = device, .icon = NodeIcon::Device });
+        for (const auto& device : devices) {
+            lr.new_nodes.push_back(
+                make_tree_node(DeviceInClassNode{ class_name, device }, device, NodeIcon::Device));
+        }
         enqueue_result(std::move(lr));
     });
 }
@@ -614,7 +571,7 @@ void TreeModel::async_load_device_aliases(int parent_idx) {
     const bool bypass = bypass_cache_;
     const std::string wildcard = filter_.empty() ? "*" : filter_;
     dispatcher_.submit([this, parent_idx, gen, bypass, wildcard]() {
-        LoadResult lr{ .parent_idx = parent_idx, .generation = gen };
+        LoadResult lr = make_load_result(parent_idx, gen);
         const std::string key = "device_aliases:" + wildcard;
 
         auto build_nodes = [&](const std::vector<std::string>& aliases) {
@@ -622,9 +579,9 @@ void TreeModel::async_load_device_aliases(int parent_idx) {
                 auto target = client_.get_device_from_alias(alias);
                 const std::string resolved = std::holds_alternative<DbError>(target)
                     ? "(unresolved)" : std::get<std::string>(target);
-                lr.new_nodes.push_back({ .data = DeviceAliasNode{alias, resolved},
-                                         .display_name = alias + " -> " + resolved,
-                                         .icon = NodeIcon::Device });
+                lr.new_nodes.push_back(make_tree_node(
+                    DeviceAliasNode{ alias, resolved }, alias + " -> " + resolved,
+                    NodeIcon::Device));
             }
         };
 
@@ -654,7 +611,7 @@ void TreeModel::async_load_attribute_aliases(int parent_idx) {
     const bool bypass = bypass_cache_;
     const std::string wildcard = filter_.empty() ? "*" : filter_;
     dispatcher_.submit([this, parent_idx, gen, bypass, wildcard]() {
-        LoadResult lr{ .parent_idx = parent_idx, .generation = gen };
+        LoadResult lr = make_load_result(parent_idx, gen);
         const std::string key = "attribute_aliases:" + wildcard;
 
         auto build_nodes = [&](const std::vector<std::string>& aliases) {
@@ -662,9 +619,9 @@ void TreeModel::async_load_attribute_aliases(int parent_idx) {
                 auto target = client_.get_attribute_from_alias(alias);
                 const std::string resolved = std::holds_alternative<DbError>(target)
                     ? "(unresolved)" : std::get<std::string>(target);
-                lr.new_nodes.push_back({ .data = AttributeAliasNode{alias, resolved},
-                                         .display_name = alias + " -> " + resolved,
-                                         .icon = NodeIcon::Device });
+                lr.new_nodes.push_back(make_tree_node(
+                    AttributeAliasNode{ alias, resolved }, alias + " -> " + resolved,
+                    NodeIcon::Device));
             }
         };
 
@@ -699,7 +656,7 @@ void TreeModel::async_load_free_property_objects(int parent_idx) {
             return true;
         },
         [](const std::string& obj) -> TreeNode {
-            return { .data = FreePropertyObjectNode{obj}, .display_name = obj, .icon = NodeIcon::Server };
+            return make_tree_node(FreePropertyObjectNode{ obj }, obj, NodeIcon::Server);
         });
 }
 
@@ -715,8 +672,8 @@ void TreeModel::async_load_free_property_names(int parent_idx, std::string objec
             return true;
         },
         [object_name](const std::string& property) -> TreeNode {
-            return { .data = FreePropertyNameNode{object_name, property},
-                     .display_name = property, .icon = NodeIcon::Class };
+            return make_tree_node(FreePropertyNameNode{ object_name, property }, property,
+                                  NodeIcon::Class);
         });
 }
 

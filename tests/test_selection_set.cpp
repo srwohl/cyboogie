@@ -152,7 +152,7 @@ TEST_CASE("SelectionSet free_properties() returns FreePropertyNameNode items", "
 
 TEST_CASE("BulkActionPlanner empty selection yields empty scope", "[planner]") {
     SelectionSet s;
-    BulkScope scope = BulkActionPlanner{}.plan(s);
+    BulkScope scope = plan_bulk_selection(s);
     CHECK(scope.empty());
     CHECK(scope.instance_count == 0);
     CHECK(scope.device_count == 0);
@@ -163,7 +163,7 @@ TEST_CASE("BulkActionPlanner empty selection yields empty scope", "[planner]") {
 TEST_CASE("BulkActionPlanner with instances enables server actions", "[planner]") {
     SelectionSet s;
     s.add(make_instance("Modbus/tra1", "Modbus", "tra1"));
-    BulkScope scope = BulkActionPlanner{}.plan(s);
+    BulkScope scope = plan_bulk_selection(s);
     CHECK(scope.instance_count == 1);
     CHECK(scope.can_start_servers);
     CHECK(scope.can_stop_servers);
@@ -179,7 +179,7 @@ TEST_CASE("BulkActionPlanner groups device under owning instance", "[planner]") 
     s.add(make_instance("Modbus/tra1", "Modbus", "tra1"));
     s.add(SelectedNode{0, "dom/fam/mem", "dom/fam/mem",
                        DeviceInServerNode{"dom/fam/mem", "Modbus/tra1", "Modbus"}});
-    BulkScope scope = BulkActionPlanner{}.plan(s);
+    BulkScope scope = plan_bulk_selection(s);
     REQUIRE(scope.instance_groups.size() == 1);
     REQUIRE(scope.instance_groups[0].device_names.size() == 1);
     CHECK(scope.instance_groups[0].device_names[0] == "dom/fam/mem");
@@ -188,7 +188,7 @@ TEST_CASE("BulkActionPlanner groups device under owning instance", "[planner]") 
 TEST_CASE("BulkActionPlanner with devices enables device property view", "[planner]") {
     SelectionSet s;
     s.add(make_device_in_server("a/b/c", "S/1"));
-    BulkScope scope = BulkActionPlanner{}.plan(s);
+    BulkScope scope = plan_bulk_selection(s);
     CHECK(scope.device_count == 1);
     CHECK(scope.can_view_device_properties);
     CHECK_FALSE(scope.can_start_servers);
@@ -197,7 +197,7 @@ TEST_CASE("BulkActionPlanner with devices enables device property view", "[plann
 TEST_CASE("BulkActionPlanner with classes enables class property view", "[planner]") {
     SelectionSet s;
     s.add(make_class("MyClass"));
-    BulkScope scope = BulkActionPlanner{}.plan(s);
+    BulkScope scope = plan_bulk_selection(s);
     CHECK(scope.class_count == 1);
     CHECK(scope.can_view_class_properties);
     CHECK_FALSE(scope.can_start_servers);
@@ -206,7 +206,7 @@ TEST_CASE("BulkActionPlanner with classes enables class property view", "[planne
 TEST_CASE("BulkActionPlanner with free properties enables free property view", "[planner]") {
     SelectionSet s;
     s.add(make_free_prop("Obj", "Prop"));
-    BulkScope scope = BulkActionPlanner{}.plan(s);
+    BulkScope scope = plan_bulk_selection(s);
     CHECK(scope.free_property_count == 1);
     CHECK(scope.can_view_free_properties);
 }
@@ -215,7 +215,7 @@ TEST_CASE("BulkScope summary includes all populated counts", "[planner]") {
     SelectionSet s;
     s.add(make_instance("Srv/i1", "Srv", "i1"));
     s.add(make_device_in_server("a/b/c", "S/1"));
-    BulkScope scope = BulkActionPlanner{}.plan(s);
+    BulkScope scope = plan_bulk_selection(s);
     const std::string sum = scope.summary();
     CHECK(sum.find("1 instance") != std::string::npos);
     CHECK(sum.find("1 device") != std::string::npos);
@@ -231,6 +231,6 @@ TEST_CASE("BulkScope total_count matches selection set size", "[planner]") {
     s.add(make_instance("Srv/i1", "Srv", "i1"));
     s.add(make_device_in_server("a/b/c", "S/1"));
     s.add(make_class("C"));
-    BulkScope scope = BulkActionPlanner{}.plan(s);
+    BulkScope scope = plan_bulk_selection(s);
     CHECK(scope.total_count == 3);
 }

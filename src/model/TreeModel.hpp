@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "NodeTypes.hpp"
 #include "TabSpec.hpp"
 
 namespace tango {
@@ -15,21 +16,16 @@ class TangoDbClient;
 class AsyncDispatcher;
 class DbCache;
 
-enum class NodeIcon {
-    ServerRoot,
-    Server,
-    Instance,
-    Class,
-    Device,
-    Loading,
-    Error,
-};
-
 struct TreeNode {
     NodeData         data;
     std::string      display_name;
+    std::string      display_path;
+    std::string      stable_path_id;
     NodeIcon         icon{ NodeIcon::Device };
+    int              index{ -1 };
     int              parent{ -1 };
+    int              owning_instance_idx{ -1 };
+    int              owning_server_idx{ -1 };
     std::vector<int> children;
     bool             children_loaded{ false };
     bool             is_loading{ false };
@@ -55,8 +51,10 @@ public:
     const std::string& filter() const { return filter_; }
     Tab tab() const { return tab_; }
 
-    const std::vector<TreeNode>& nodes() const { return nodes_; }
-    int root_idx() const { return 0; }
+    const TreeNode* node(int idx) const;
+    TreeNode* node(int idx);
+    const TreeNode* node(std::string_view stable_path_id) const;
+    TreeNode* node(std::string_view stable_path_id);
 
     bool is_selected(int idx) const;
     void set_selected(int idx);
@@ -64,15 +62,6 @@ public:
     void clear_selection();
     const std::vector<int>& selected() const { return selected_; }
     std::optional<int> focused() const { return focused_; }
-
-    void move_focus(int delta);
-
-    std::string display_path(int idx) const;
-    std::string stable_node_path_id(int idx) const;
-    std::optional<int> find_by_stable_path_id(std::string_view stable_path_id) const;
-    std::optional<int> find_by_display_path(std::string_view display_path) const;
-    std::optional<int> find_owning_instance_for_device(int idx) const;
-    std::optional<int> find_owning_server_for_device(int idx) const;
 
 private:
     int alloc_node(NodeData data, std::string display_name, NodeIcon icon, int parent_idx);

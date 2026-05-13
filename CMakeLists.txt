@@ -74,7 +74,6 @@ add_library(tango_core STATIC
     src/controller/AsyncDispatcher.cpp
     src/controller/BulkActionPlanner.cpp
     src/controller/JumpService.cpp
-    src/controller/NodeLocator.cpp
     src/controller/ProvisioningService.cpp
     src/db/DbCache.cpp
     src/db/ResFileIO.cpp
@@ -82,12 +81,18 @@ add_library(tango_core STATIC
     src/db/TangoDbClient.cpp
     tests/mock/MockTangoDbClient.cpp
     src/model/DeviceClassList.cpp
+    src/model/NodePresentation.cpp
     src/model/TabSpec.cpp
+    src/model/NodeTraits.cpp
     src/model/TreeModel.cpp
     src/model/NavHistory.cpp
     src/model/PropertyLoader.cpp
     src/model/NodeCapabilities.cpp
+    src/model/TreeEntity.cpp
     src/model/AppState.cpp
+    src/model/TangoArgType.cpp
+    src/model/TangoArgParser.cpp
+    src/controller/DeviceSession.cpp
 )
 target_include_directories(tango_core PUBLIC src tests/mock)
 target_link_libraries(tango_core PUBLIC
@@ -117,7 +122,12 @@ add_executable(boogie
     src/ui/Theme.cpp
     src/ui/DeviceSetupPanel.cpp
     src/ui/DevicePollingPanel.cpp
+    src/ui/DeviceLoggingPanel.cpp
+    src/ui/DevicePipePanel.cpp
+    src/ui/AttributeConfigPanel.cpp
     src/ui/PropertyHistoryPanel.cpp
+    src/ui/RuntimeSummaryPanel.cpp
+    src/ui/DeviceTestPanel.cpp
 )
 target_link_libraries(boogie PRIVATE
     tango_core

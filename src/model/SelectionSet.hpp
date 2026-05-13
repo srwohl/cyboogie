@@ -5,7 +5,7 @@
 #include <string_view>
 #include <vector>
 
-#include "NodeTypes.hpp"
+#include "NodeTraits.hpp"
 
 namespace tango {
 
@@ -49,38 +49,31 @@ public:
 
     const std::vector<SelectedNode>& items() const { return items_; }
 
-    std::vector<SelectedNode> instances() const { return filter<InstanceNode>(); }
+    std::vector<SelectedNode> instances() const { return filter_group(SelectionGroup::Instance); }
 
     std::vector<SelectedNode> devices() const {
-        std::vector<SelectedNode> result;
-        for (const auto& item : items_) {
-            if (std::holds_alternative<DeviceInServerNode>(item.data)
-                || std::holds_alternative<DeviceMemberNode>(item.data)
-                || std::holds_alternative<DeviceInClassNode>(item.data))
-                result.push_back(item);
-        }
-        return result;
+        return filter_group(SelectionGroup::Device);
     }
 
     std::vector<SelectedNode> classes() const {
-        std::vector<SelectedNode> result;
-        for (const auto& item : items_) {
-            if (std::holds_alternative<ClassNameNode>(item.data)
-                || std::holds_alternative<ClassInServerNode>(item.data))
-                result.push_back(item);
-        }
-        return result;
+        return filter_group(SelectionGroup::Class);
     }
 
-    std::vector<SelectedNode> free_properties() const { return filter<FreePropertyNameNode>(); }
-    std::vector<SelectedNode> free_property_objects() const { return filter<FreePropertyObjectNode>(); }
+    std::vector<SelectedNode> free_properties() const {
+        return filter_group(SelectionGroup::FreeProperty);
+    }
+
+    std::vector<SelectedNode> free_property_objects() const {
+        return filter_group(SelectionGroup::FreePropertyObject);
+    }
 
 private:
-    template <typename T>
-    std::vector<SelectedNode> filter() const {
+    std::vector<SelectedNode> filter_group(SelectionGroup group) const {
         std::vector<SelectedNode> result;
-        for (const auto& item : items_)
-            if (std::holds_alternative<T>(item.data)) result.push_back(item);
+        for (const auto& item : items_) {
+            const auto item_group = selection_group_for(item.data);
+            if (item_group && *item_group == group) result.push_back(item);
+        }
         return result;
     }
 

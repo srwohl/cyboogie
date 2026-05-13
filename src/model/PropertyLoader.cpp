@@ -1,71 +1,19 @@
 #include "PropertyLoader.hpp"
 
-#include <type_traits>
 #include <variant>
 
 #include "db/TangoDbClient.hpp"
+#include "model/NodeTraits.hpp"
 
 namespace tango {
 
 // ─── resolve_property_loader ─────────────────────────────────────────────────
 
 std::optional<PropertyLoader> resolve_property_loader(const NodeData& node_data) {
-    return std::visit([](const auto& n) -> std::optional<PropertyLoader> {
-        using T = std::decay_t<decltype(n)>;
-
-        // ── Primary task-node triggers ───────────────────────────────────────
-        // These are the tree nodes Jive places directly under a device or class
-        // as "Properties" child nodes. Selecting them is the canonical way to
-        // open the property inspector for that owner.
-
-        if constexpr (std::is_same_v<T, DevicePropertiesTaskNode>)
-            return PropertyLoader{ PropertyLoader::Kind::Device, n.device_name, {} };
-
-        // SubDevice: mirrors Jive's TaskSubDevicePropertyNode — a grouped set of
-        // device properties sharing a common "groupname/" prefix.
-        if constexpr (std::is_same_v<T, SubDevicePropertiesTaskNode>)
-            return PropertyLoader{ PropertyLoader::Kind::SubDevice,
-                                   n.device_name, n.sub_prefix };
-
-        if constexpr (std::is_same_v<T, ClassPropertiesTaskNode>)
-            return PropertyLoader{ PropertyLoader::Kind::Class, n.class_name, {} };
-
-        // Free-property object: mirrors Jive's TaskFreePropertyNode.
-        if constexpr (std::is_same_v<T, FreePropertyObjectNode>)
-            return PropertyLoader{ PropertyLoader::Kind::Object, n.object_name, {} };
-
-        // Deviation from Jive: Jive has no single-property leaf node in the
-        // free-property tree — TaskFreePropertyNode always shows all properties
-        // for the object. We match that behaviour here: focusing a
-        // FreePropertyNameNode loads ALL properties for its parent object,
-        // giving the inspector the same context Jive does. The tree already
-        // shows which specific property the user highlighted via selection state.
-        if constexpr (std::is_same_v<T, FreePropertyNameNode>)
-            return PropertyLoader{ PropertyLoader::Kind::Object, n.object_name, {} };
-
-        // ── Fallback: raw device/class nodes ────────────────────────────────
-        // The user navigated to a device or class directly without going through
-        // the Properties task node. Show their properties as a convenience.
-        // Jive does not have this fallback — it always requires the explicit
-        // task-node click. We add it to let keyboard users skip one tree level.
-
-        if constexpr (std::is_same_v<T, DeviceMemberNode>)
-            return PropertyLoader{ PropertyLoader::Kind::Device, n.full_name(), {} };
-        if constexpr (std::is_same_v<T, DeviceInServerNode>)
-            return PropertyLoader{ PropertyLoader::Kind::Device, n.device_name, {} };
-        if constexpr (std::is_same_v<T, DeviceInClassNode>)
-            return PropertyLoader{ PropertyLoader::Kind::Device, n.device_name, {} };
-        if constexpr (std::is_same_v<T, DeviceAliasNode>)
-            return PropertyLoader{ PropertyLoader::Kind::Device, n.device_name, {} };
-        if constexpr (std::is_same_v<T, ClassNameNode>)
-            return PropertyLoader{ PropertyLoader::Kind::Class, n.class_name, {} };
-        if constexpr (std::is_same_v<T, ClassInServerNode>)
-            return PropertyLoader{ PropertyLoader::Kind::Class, n.class_name, {} };
-
-        // Everything else (root nodes, polling/event task nodes, loading/error
-        // nodes) has no property surface.
-        return std::nullopt;
-    }, node_data);
+    if (const auto surface = property_surface_for(node_data)) {
+        return PropertyLoader{ surface->kind, surface->owner, surface->sub_prefix };
+    }
+    return std::nullopt;
 }
 
 // ─── load_properties ─────────────────────────────────────────────────────────

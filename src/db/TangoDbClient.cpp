@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <fnmatch.h>
 #include <tango/tango.h>
 
 #include <spdlog/spdlog.h>
@@ -16,6 +17,26 @@ static std::vector<std::string> datum_to_strings(Tango::DbDatum& datum) {
     std::vector<std::string> result;
     datum >> result;
     return result;
+}
+
+static std::string dev_state_to_string(Tango::DevState state) {
+    switch (state) {
+    case Tango::ON: return "ON";
+    case Tango::OFF: return "OFF";
+    case Tango::CLOSE: return "CLOSE";
+    case Tango::OPEN: return "OPEN";
+    case Tango::INSERT: return "INSERT";
+    case Tango::EXTRACT: return "EXTRACT";
+    case Tango::MOVING: return "MOVING";
+    case Tango::STANDBY: return "STANDBY";
+    case Tango::FAULT: return "FAULT";
+    case Tango::INIT: return "INIT";
+    case Tango::RUNNING: return "RUNNING";
+    case Tango::ALARM: return "ALARM";
+    case Tango::DISABLE: return "DISABLE";
+    case Tango::UNKNOWN: return "UNKNOWN";
+    }
+    return "UNKNOWN";
 }
 
 // ── Server / device enumeration ───────────────────────────────────────────────
@@ -164,6 +185,37 @@ DbResult<std::string> TangoDbClient::get_device_host(const std::string& device_n
     });
 }
 
+DbResult<TangoDbClient::LiveDeviceSummary> TangoDbClient::get_live_device_summary(
+    const std::string& device_name) {
+    return db_call<LiveDeviceSummary>([&]{
+        Tango::DbDevFullInfo db_info = conn_.db()->get_device_info(device_name);
+        Tango::DeviceProxy dp(device_name);
+        const Tango::DeviceInfo& live_info = dp.info();
+
+        LiveDeviceSummary out;
+        out.device_name     = device_name;
+        out.class_name      = db_info.class_name;
+        out.server_instance = db_info.ds_full_name;
+        out.db_host         = db_info.host;
+        out.server_host     = live_info.server_host;
+        out.dev_type        = live_info.dev_type;
+        out.doc_url         = live_info.doc_url;
+        out.state_name      = dev_state_to_string(dp.state());
+        out.status_text     = dp.status();
+        out.started_date    = db_info.started_date;
+        out.stopped_date    = db_info.stopped_date;
+        out.server_version  = live_info.server_version;
+        out.pid             = db_info.pid;
+        out.ping_us         = dp.ping();
+        out.exported        = db_info.exported != 0;
+
+        if (auto polling = std::unique_ptr<std::vector<std::string>>(dp.polling_status()); polling) {
+            out.polling_status = *polling;
+        }
+        return out;
+    });
+}
+
 // ── History ───────────────────────────────────────────────────────────────────
 
 static std::vector<DbHistoryEntry> extract_history(std::vector<Tango::DbHistory>& hist) {
@@ -238,9 +290,28 @@ DbResult<PropValues> TangoDbClient::get_device_properties(
 
 DbResult<std::vector<std::string>> TangoDbClient::get_class_property_list(
     const std::string& class_name, const std::string& wildcard) {
-    return db_call<std::vector<std::string>>([&]{
-        Tango::DbDatum datum = conn_.db()->get_class_property_list(class_name, wildcard);
-        return datum_to_strings(datum);
+    return db_call<std::vector<std::string>>([&]() -> DbResult<std::vector<std::string>> {
+        try {
+            Tango::DbDatum datum = conn_.db()->get_class_property_list(class_name, wildcard);
+            return datum_to_strings(datum);
+        } catch (const Tango::DevFailed& e) {
+            if (std::string(e.errors[0].desc.in()).find("DbGetClassPropertyListWildcard not found")
+                    == std::string::npos)
+                throw;
+        }
+        // Older DataBaseds doesn't implement DbGetClassPropertyListWildcard — fall back to
+        // DbGetClassPropertyList (no wildcard support) and filter client-side.
+        Tango::DeviceData din;
+        din << class_name;
+        Tango::DeviceData dout = conn_.db()->command_inout("DbGetClassPropertyList", din);
+        std::vector<std::string> all;
+        dout >> all;
+        if (wildcard == "*") return all;
+        std::vector<std::string> filtered;
+        for (const auto& name : all)
+            if (fnmatch(wildcard.c_str(), name.c_str(), 0) == 0)
+                filtered.push_back(name);
+        return filtered;
     });
 }
 
@@ -265,6 +336,167 @@ DbResult<PropValues> TangoDbClient::get_object_properties(
         for (const auto& name : names) data.push_back(Tango::DbDatum(name));
         conn_.db()->get_property(object_name, data);
         return extract_prop_values(data);
+    });
+}
+
+// ── Attribute property queries ────────────────────────────────────────────────
+
+static TangoDbClient::AttrPropList extract_attr_props(Tango::DbData& data) {
+    TangoDbClient::AttrPropList result;
+    size_t i = 0;
+    while (i < data.size()) {
+        TangoDbClient::AttrPropEntry entry;
+        entry.attr_name = data[i].name;
+        long n_props = 0;
+        data[i] >> n_props;
+        ++i;
+        for (long j = 0; j < n_props && i < data.size(); ++j, ++i) {
+            PropEntry pe;
+            pe.name = data[i].name;
+            if (!data[i].is_empty()) {
+                data[i] >> pe.values;
+            } else {
+                pe.in_db = false;
+            }
+            entry.props.push_back(std::move(pe));
+        }
+        result.push_back(std::move(entry));
+    }
+    return result;
+}
+
+static Tango::DbData attr_prop_list_to_db_data(const TangoDbClient::AttrPropList& attrs) {
+    Tango::DbData data;
+    for (const auto& ae : attrs) {
+        Tango::DbDatum a(ae.attr_name);
+        a << static_cast<long>(ae.props.size());
+        data.push_back(a);
+        for (const auto& pe : ae.props) {
+            Tango::DbDatum p(pe.name);
+            p << pe.values;
+            data.push_back(p);
+        }
+    }
+    return data;
+}
+
+DbResult<std::vector<std::string>> TangoDbClient::get_device_attribute_list(
+    const std::string& device) {
+    return db_call<std::vector<std::string>>([&]{
+        std::vector<std::string> attr_list;
+        conn_.db()->get_device_attribute_list(device, attr_list);
+        return attr_list;
+    });
+}
+
+DbResult<std::vector<std::string>> TangoDbClient::get_live_attribute_names(
+    const std::string& device) {
+    try {
+        Tango::DeviceProxy dp(device);
+        std::unique_ptr<std::vector<std::string>> list(dp.get_attribute_list());
+        std::vector<std::string> result = *list;
+        std::sort(result.begin(), result.end());
+        return result;
+    } catch (const Tango::DevFailed& e) {
+        return DbError{ std::string(e.errors[0].desc.in()) };
+    }
+}
+
+DbResult<std::vector<std::string>> TangoDbClient::get_live_command_names(
+    const std::string& device) {
+    try {
+        Tango::DeviceProxy dp(device);
+        std::unique_ptr<Tango::CommandInfoList> cmds(dp.command_list_query());
+        std::vector<std::string> result;
+        result.reserve(cmds->size());
+        for (const auto& ci : *cmds)
+            result.push_back(ci.cmd_name);
+        std::sort(result.begin(), result.end());
+        return result;
+    } catch (const Tango::DevFailed& e) {
+        return DbError{ std::string(e.errors[0].desc.in()) };
+    }
+}
+
+DbResult<std::vector<std::string>> TangoDbClient::get_device_pipe_list(
+    const std::string& device) {
+    return db_call<std::vector<std::string>>([&]{
+        std::vector<std::string> pipes;
+        conn_.db()->get_device_pipe_list(device, pipes);
+        std::sort(pipes.begin(), pipes.end());
+        return pipes;
+    });
+}
+
+DbResult<TangoDbClient::AttrPropList> TangoDbClient::get_device_attribute_properties(
+    const std::string& device, const std::vector<std::string>& attr_names) {
+    if (attr_names.empty()) return AttrPropList{};
+    return db_call<AttrPropList>([&]{
+        Tango::DbData data;
+        for (const auto& name : attr_names)
+            data.push_back(Tango::DbDatum(name));
+        conn_.db()->get_device_attribute_property(device, data);
+        return extract_attr_props(data);
+    });
+}
+
+DbVoidResult TangoDbClient::put_device_attribute_properties(
+    const std::string& device, const AttrPropList& attrs) {
+    if (attrs.empty()) return std::nullopt;
+    return db_call_void([&]{
+        auto data = attr_prop_list_to_db_data(attrs);
+        conn_.db()->put_device_attribute_property(device, data);
+    });
+}
+
+DbVoidResult TangoDbClient::delete_device_attribute_properties(
+    const std::string& device, const std::vector<std::string>& attr_names) {
+    if (attr_names.empty()) return std::nullopt;
+    return db_call_void([&]{
+        Tango::DbData data;
+        for (const auto& name : attr_names)
+            data.push_back(Tango::DbDatum(name));
+        conn_.db()->delete_device_attribute_property(device, data);
+    });
+}
+
+DbResult<std::vector<std::string>> TangoDbClient::get_class_attribute_list(
+    const std::string& class_name) {
+    return db_call<std::vector<std::string>>([&]{
+        Tango::DbDatum datum = conn_.db()->get_class_attribute_list(class_name, "*");
+        return datum_to_strings(datum);
+    });
+}
+
+DbResult<TangoDbClient::AttrPropList> TangoDbClient::get_class_attribute_properties(
+    const std::string& class_name, const std::vector<std::string>& attr_names) {
+    if (attr_names.empty()) return AttrPropList{};
+    return db_call<AttrPropList>([&]{
+        Tango::DbData data;
+        for (const auto& name : attr_names)
+            data.push_back(Tango::DbDatum(name));
+        conn_.db()->get_class_attribute_property(class_name, data);
+        return extract_attr_props(data);
+    });
+}
+
+DbVoidResult TangoDbClient::put_class_attribute_properties(
+    const std::string& class_name, const AttrPropList& attrs) {
+    if (attrs.empty()) return std::nullopt;
+    return db_call_void([&]{
+        auto data = attr_prop_list_to_db_data(attrs);
+        conn_.db()->put_class_attribute_property(class_name, data);
+    });
+}
+
+DbVoidResult TangoDbClient::delete_class_attribute_properties(
+    const std::string& class_name, const std::vector<std::string>& attr_names) {
+    if (attr_names.empty()) return std::nullopt;
+    return db_call_void([&]{
+        Tango::DbData data;
+        for (const auto& name : attr_names)
+            data.push_back(Tango::DbDatum(name));
+        conn_.db()->delete_class_attribute_property(class_name, data);
     });
 }
 

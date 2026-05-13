@@ -33,11 +33,12 @@ void wait_for_tree(TreeModel& tree, AsyncDispatcher& dispatcher, Predicate&& rea
 
 std::vector<std::string> child_names(const TreeModel& tree, int parent_idx) {
     std::vector<std::string> out;
-    const auto& nodes = tree.nodes();
-    REQUIRE(parent_idx >= 0);
-    REQUIRE(parent_idx < static_cast<int>(nodes.size()));
-    for (int child : nodes[static_cast<std::size_t>(parent_idx)].children) {
-        out.push_back(nodes[static_cast<std::size_t>(child)].display_name);
+    const TreeNode* parent = tree.node(parent_idx);
+    REQUIRE(parent != nullptr);
+    for (int child : parent->children) {
+        const TreeNode* node = tree.node(child);
+        REQUIRE(node != nullptr);
+        out.push_back(node->display_name);
     }
     return out;
 }
@@ -108,6 +109,13 @@ TEST_CASE("MockTangoDbClient returns property values and histories", "[mockdb]")
     auto object_history = require_value(db.get_object_property_history("system/mock", "title"));
     REQUIRE(object_history.size() == 3);
     CHECK(object_history[0].property_name == "title");
+
+    auto live_summary = require_value(db.get_live_device_summary("sys/modbus/001"));
+    CHECK(live_summary.class_name == "Modbus");
+    CHECK(live_summary.server_instance == "Modbus/tra1");
+    CHECK(live_summary.exported);
+    CHECK(live_summary.pid == 23620);
+    CHECK(live_summary.polling_status.size() == 2);
 }
 
 TEST_CASE("MockTangoDbClient mutates fixture state on writes", "[mockdb]") {
@@ -148,8 +156,8 @@ TEST_CASE("MockTangoDbClient drives TreeModel smoke coverage for all tabs", "[mo
         auto tree = std::make_unique<TreeModel>(db, dispatcher, cache, tab);
         tree->refresh(true);
         wait_for_tree(*tree, dispatcher, [](const TreeModel& t) {
-            const auto& nodes = t.nodes();
-            return !nodes.empty() && !nodes[0].is_loading && nodes.size() > 1;
+            const TreeNode* root = t.node(0);
+            return root && !root->is_loading && !root->children.empty();
         });
         return tree;
     };
@@ -162,36 +170,36 @@ TEST_CASE("MockTangoDbClient drives TreeModel smoke coverage for all tabs", "[mo
 
     {
         auto tree = load_tree(Tab::Device);
-        auto domain_idx = tree->find_by_stable_path_id("domain:sys");
-        REQUIRE(domain_idx.has_value());
-        tree->expand(*domain_idx);
+        const TreeNode* domain = tree->node("domain:sys");
+        REQUIRE(domain);
+        tree->expand(domain->index);
         wait_for_tree(*tree, dispatcher, [](const TreeModel& t) {
-            return t.find_by_stable_path_id("family:sys/modbus").has_value()
-                && t.find_by_stable_path_id("family:sys/serial").has_value()
-                && t.find_by_stable_path_id("family:sys/test").has_value();
+            return t.node("family:sys/modbus") && t.node("family:sys/serial")
+                && t.node("family:sys/test");
         });
-        CHECK(child_names(*tree, *domain_idx) ==
+        CHECK(child_names(*tree, domain->index) ==
               std::vector<std::string>{ "modbus", "serial", "test" });
 
-        auto family_idx = tree->find_by_stable_path_id("family:sys/modbus");
-        REQUIRE(family_idx.has_value());
-        tree->expand(*family_idx);
+        const TreeNode* family = tree->node("family:sys/modbus");
+        REQUIRE(family);
+        tree->expand(family->index);
         wait_for_tree(*tree, dispatcher, [](const TreeModel& t) {
-            return t.find_by_stable_path_id("member:sys/modbus/001").has_value();
+            return t.node("member:sys/modbus/001") != nullptr;
         });
-        CHECK(child_names(*tree, *family_idx) == std::vector<std::string>{ "001" });
+        CHECK(child_names(*tree, family->index) == std::vector<std::string>{ "001" });
 
-        auto member_idx = tree->find_by_stable_path_id("member:sys/modbus/001");
-        REQUIRE(member_idx.has_value());
-        tree->expand(*member_idx);
+        const TreeNode* member = tree->node("member:sys/modbus/001");
+        REQUIRE(member);
+        tree->expand(member->index);
         wait_for_tree(*tree, dispatcher, [](const TreeModel& t) {
-            return t.find_by_stable_path_id("device_polling:sys/modbus/001").has_value();
+            return t.node("device_polling:sys/modbus/001") != nullptr;
         });
-        CHECK(tree->find_by_stable_path_id("device_props:sys/modbus/001").has_value());
-        CHECK(tree->find_by_stable_path_id("device_polling:sys/modbus/001").has_value());
-        CHECK(tree->find_by_stable_path_id("device_events:sys/modbus/001").has_value());
-        CHECK(tree->find_by_stable_path_id("device_attconf:sys/modbus/001").has_value());
-        CHECK(tree->find_by_stable_path_id("device_logging:sys/modbus/001").has_value());
+        CHECK(tree->node("device_props:sys/modbus/001"));
+        CHECK(tree->node("device_polling:sys/modbus/001"));
+        CHECK(tree->node("device_events:sys/modbus/001"));
+        CHECK(tree->node("device_attconf:sys/modbus/001"));
+        CHECK(tree->node("device_logging:sys/modbus/001"));
+        CHECK(tree->node("device_pipes:sys/modbus/001"));
     }
 
     {
@@ -199,13 +207,13 @@ TEST_CASE("MockTangoDbClient drives TreeModel smoke coverage for all tabs", "[mo
         CHECK(child_names(*tree, 0) ==
               std::vector<std::string>{ "Modbus", "PySerial", "TangoTest" });
 
-        auto class_idx = tree->find_by_stable_path_id("class:Modbus");
-        REQUIRE(class_idx.has_value());
-        tree->expand(*class_idx);
+        const TreeNode* class_node = tree->node("class:Modbus");
+        REQUIRE(class_node);
+        tree->expand(class_node->index);
         wait_for_tree(*tree, dispatcher, [](const TreeModel& t) {
-            return t.find_by_stable_path_id("class_device:Modbus/sys/modbus/001").has_value();
+            return t.node("class_device:Modbus/sys/modbus/001") != nullptr;
         });
-        CHECK(tree->find_by_stable_path_id("class_device:Modbus/sys/modbus/001").has_value());
+        CHECK(tree->node("class_device:Modbus/sys/modbus/001"));
     }
 
     {
@@ -216,13 +224,14 @@ TEST_CASE("MockTangoDbClient drives TreeModel smoke coverage for all tabs", "[mo
                   "my_device -> sys/modbus/001",
               });
 
-        auto alias_idx = tree->find_by_stable_path_id("alias:my_device");
-        REQUIRE(alias_idx.has_value());
-        tree->expand(*alias_idx);
+        const TreeNode* alias_node = tree->node("alias:my_device");
+        REQUIRE(alias_node);
+        tree->expand(alias_node->index);
         wait_for_tree(*tree, dispatcher, [](const TreeModel& t) {
-            return t.find_by_stable_path_id("device_polling:sys/modbus/001").has_value();
+            return t.node("device_polling:sys/modbus/001") != nullptr;
         });
-        CHECK(tree->find_by_stable_path_id("device_polling:sys/modbus/001").has_value());
+        CHECK(tree->node("device_polling:sys/modbus/001"));
+        CHECK(tree->node("device_events:sys/modbus/001"));
     }
 
     {
@@ -232,10 +241,9 @@ TEST_CASE("MockTangoDbClient drives TreeModel smoke coverage for all tabs", "[mo
                   "state_alias -> sys/test/001/state",
                   "temperature_alias -> sys/modbus/001/temperature",
               });
-        auto alias_idx = tree->find_by_stable_path_id("att_alias:temperature_alias");
-        REQUIRE(alias_idx.has_value());
-        CHECK(tree->nodes()[static_cast<std::size_t>(*alias_idx)].display_name
-              == "temperature_alias -> sys/modbus/001/temperature");
+        const TreeNode* alias_node = tree->node("att_alias:temperature_alias");
+        REQUIRE(alias_node);
+        CHECK(alias_node->display_name == "temperature_alias -> sys/modbus/001/temperature");
     }
 
     {
@@ -243,12 +251,12 @@ TEST_CASE("MockTangoDbClient drives TreeModel smoke coverage for all tabs", "[mo
         CHECK(child_names(*tree, 0) ==
               std::vector<std::string>{ "system/diagnostics", "system/mock" });
 
-        auto object_idx = tree->find_by_stable_path_id("object:system/mock");
-        REQUIRE(object_idx.has_value());
-        tree->expand(*object_idx);
+        const TreeNode* object_node = tree->node("object:system/mock");
+        REQUIRE(object_node);
+        tree->expand(object_node->index);
         wait_for_tree(*tree, dispatcher, [](const TreeModel& t) {
-            return t.find_by_stable_path_id("property:system/mock/title").has_value();
+            return t.node("property:system/mock/title") != nullptr;
         });
-        CHECK(tree->find_by_stable_path_id("property:system/mock/title").has_value());
+        CHECK(tree->node("property:system/mock/title"));
     }
 }

@@ -36,9 +36,6 @@ struct BulkScope {
     std::string summary() const;
 };
 
-class BulkActionPlanner {
-public:
-    BulkScope plan(const SelectionSet& selection) const;
-};
+BulkScope plan_bulk_selection(const SelectionSet& selection);
 
 }  // namespace tango

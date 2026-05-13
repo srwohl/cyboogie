@@ -146,7 +146,7 @@ bool App::init(int argc, char** argv) {
     state_->dispatcher   = dispatcher_.get();
     state_->db_cache     = db_cache_.get();
     state_->admin_actions = admin_actions_.get();
-    state_->active_tab   = 1;  // Start on Server tab
+    state_->active_tab   = static_cast<int>(Tab::Server);
     for (std::size_t i = 0; i < trees_.size(); ++i) {
         state_->trees[i] = trees_[i].get();
     }
@@ -179,7 +179,7 @@ bool App::init(int argc, char** argv) {
             refresh_active_tree(*state_, false);
         } else if (conn_->state() == ConnState::Failed) {
             // Show connect dialog on startup if auto-connect failed
-            state_->show_connect_dialog = true;
+            state_->dialogs.show_connect = true;
         }
     }
 
@@ -271,7 +271,7 @@ void App::run() {
 void App::tick() {
     handle_global_keys();
     if (dispatcher_) dispatcher_->drain_main_queue();
-    MainWindow::render(*state_);
+    render_main_window(*state_);
 }
 
 void App::handle_global_keys() {
@@ -294,19 +294,20 @@ void App::handle_global_keys() {
         }
     }
 
-    // Number keys 1–7: switch tabs
+    // Number keys switch tabs in registry order.
     if (!ImGui::GetIO().WantTextInput) {
-        for (int i = 0; i < kTabCount; ++i) {
+        const auto& specs = all_tab_specs();
+        for (int i = 0; i < static_cast<int>(specs.size()); ++i) {
             ImGuiKey k = static_cast<ImGuiKey>(static_cast<int>(ImGuiKey_1) + i);
             if (ImGui::IsKeyPressed(k)) {
-                state_->active_tab = i;
+                state_->active_tab = static_cast<int>(specs[static_cast<std::size_t>(i)].tab);
             }
         }
     }
 
     // Ctrl+K: connect dialog
     if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_K)) {
-        state_->show_connect_dialog = true;
+        state_->dialogs.show_connect = true;
     }
 
     // Ctrl+P: global jump bar
@@ -318,7 +319,7 @@ void App::handle_global_keys() {
 
     // Ctrl+N: quick device setup
     if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_N)) {
-        state_->show_device_setup_dialog = true;
+        state_->dialogs.show_device_setup = true;
     }
 }
 

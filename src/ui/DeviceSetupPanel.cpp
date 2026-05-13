@@ -17,7 +17,6 @@
 namespace tango {
 namespace {
 
-static ProvisioningService svc;
 
 bool combo_with_input(const char* label, std::vector<std::string>& items, int& selected,
                       char* buffer, size_t buffer_size) {
@@ -40,7 +39,7 @@ bool combo_with_input(const char* label, std::vector<std::string>& items, int& s
 
 void render_preflight(AppState& state, ProvisioningState& ps) {
     if (ImGui::Button("Run Preflight")) {
-        svc.run_preflight(state, ps);
+        run_provisioning_preflight(state, ps);
     }
     if (!ps.preflight_ran) return;
 
@@ -95,8 +94,8 @@ void render_templates(AppState& state, ProvisioningState& ps) {
         }
         ImGui::SameLine();
         if (ImGui::Button("Apply")) {
-            svc.apply_template(ps, ps.selected_template);
-            svc.load_instances(state, ps);
+            apply_provisioning_template(ps, ps.selected_template);
+            load_provisioning_instances(state, ps);
         }
         ImGui::SameLine();
         if (ImGui::Button("Delete") && ps.selected_template >= 0
@@ -114,7 +113,7 @@ void render_templates(AppState& state, ProvisioningState& ps) {
         ImGui::InputText("Template name", ps.new_template_name, sizeof(ps.new_template_name));
         ImGui::SameLine();
         if (ImGui::Button("Save##tpl") && ps.new_template_name[0] != '\0') {
-            svc.save_template(ps, ps.new_template_name);
+            save_provisioning_template(ps, ps.new_template_name);
             std::memset(ps.new_template_name, 0, sizeof(ps.new_template_name));
             ps.show_template_save = false;
         }
@@ -142,7 +141,7 @@ void render_clone_section(AppState& state, ProvisioningState& ps) {
             // strip "/instance" if present
             const auto sl = server.find('/');
             if (sl != std::string::npos) { ps_ = server.substr(0, sl); server = ps_; }
-            svc.load_source_autocomplete(state, ps, server);
+            load_provisioning_source_autocomplete(state, ps, server);
         }
         ImGui::InputText("Source device", ps.clone_source, sizeof(ps.clone_source));
         if (ImGui::BeginCombo("##src_auto",
@@ -195,15 +194,15 @@ void render_clone_section(AppState& state, ProvisioningState& ps) {
 
 }  // namespace
 
-void DeviceSetupPanel::render(AppState& state) {
-    if (!state.show_device_setup_dialog) return;
+void render_device_setup_panel(AppState& state) {
+    if (!state.dialogs.show_device_setup) return;
 
     ProvisioningState& ps = state.provisioning_state;
 
     static bool was_open = false;
     if (!was_open) {
-        svc.reset(ps);
-        svc.initialize(state, ps);
+        reset_provisioning(ps);
+        initialize_provisioning(state, ps);
     }
     was_open = true;
 
@@ -222,9 +221,9 @@ void DeviceSetupPanel::render(AppState& state) {
         ImGui::TextUnformatted("1) Server");
         if (combo_with_input("Server name", ps.servers, ps.selected_server,
                              ps.server_name, sizeof(ps.server_name))) {
-            svc.load_instances(state, ps);
+            load_provisioning_instances(state, ps);
         }
-        if (ImGui::Button("Reload servers")) svc.load_servers(state, ps);
+        if (ImGui::Button("Reload servers")) load_provisioning_servers(state, ps);
 
         ImGui::Spacing();
         ImGui::TextUnformatted("2) Instance");
@@ -316,7 +315,7 @@ void DeviceSetupPanel::render(AppState& state) {
             } else if (!ps.server_connected) {
                 ps.message = "Connect first."; ps.message_is_error = true;
             } else {
-                svc.load_classes(state, ps);
+                load_provisioning_classes(state, ps);
                 if (!ps.classes.empty()) {
                     ps.message = "Classes loaded."; ps.message_is_error = false;
                 } else if (ps.message.empty() || !ps.message_is_error) {
@@ -356,7 +355,7 @@ void DeviceSetupPanel::render(AppState& state) {
                         std::string server = ps.server_name;
                         const auto sl2 = server.find('/');
                         if (sl2 != std::string::npos) server = server.substr(0, sl2);
-                        svc.load_clone_candidates(state, ps, server, ps.classes[static_cast<size_t>(i)]);
+                        load_provisioning_clone_candidates(state, ps, server, ps.classes[static_cast<size_t>(i)]);
                         ps.preflight_ran = false;
                     }
                     if (sel) ImGui::SetItemDefaultFocus();
@@ -413,7 +412,7 @@ void DeviceSetupPanel::render(AppState& state) {
         const bool can_register = !state.read_only && ps.preflight_passed;
         if (!can_register) ImGui::BeginDisabled();
         if (ImGui::Button("Register Device", { 160.f, 0.f })) {
-            svc.register_device(state, ps);
+            register_provisioning_device(state, ps);
         }
         if (!can_register) ImGui::EndDisabled();
         if (!ps.preflight_ran) {
@@ -426,7 +425,7 @@ void DeviceSetupPanel::render(AppState& state) {
 
         ImGui::SameLine(ImGui::GetContentRegionAvail().x - 90.f);
         if (ImGui::Button("Close", { 90.f, 0.f })) {
-            state.show_device_setup_dialog = false;
+            state.dialogs.show_device_setup = false;
             was_open = false;
             ImGui::CloseCurrentPopup();
         }
@@ -435,7 +434,7 @@ void DeviceSetupPanel::render(AppState& state) {
 
 close_check:
     if (!open) {
-        state.show_device_setup_dialog = false;
+        state.dialogs.show_device_setup = false;
         was_open = false;
     }
 }

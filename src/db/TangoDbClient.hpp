@@ -46,6 +46,25 @@ public:
     explicit TangoDbClient(TangoConnection& conn);
     virtual ~TangoDbClient() = default;
 
+    struct LiveDeviceSummary {
+        std::string device_name;
+        std::string class_name;
+        std::string server_instance;
+        std::string db_host;
+        std::string server_host;
+        std::string dev_type;
+        std::string doc_url;
+        std::string state_name;
+        std::string status_text;
+        std::string started_date;
+        std::string stopped_date;
+        long        server_version{ 0 };
+        long        pid{ -1 };
+        int         ping_us{ -1 };
+        bool        exported{ false };
+        std::vector<std::string> polling_status;
+    };
+
     // Server view queries
     virtual DbResult<std::vector<std::string>> get_server_name_list();
     virtual DbResult<std::vector<std::string>> get_instance_name_list(const std::string& server);
@@ -107,9 +126,48 @@ public:
     virtual DbResult<std::vector<std::string>> get_devices_for_class(
         const std::string& class_name);
     virtual DbResult<std::string> get_device_host(const std::string& device_name);
+    virtual DbResult<LiveDeviceSummary> get_live_device_summary(const std::string& device_name);
 
     // Returns true if the device is registered in the DB, false if not found.
     virtual DbResult<bool> device_exists(const std::string& device_name);
+
+    // Attribute property queries (Phase 4)
+    // TANGO stores per-attribute configuration (labels, alarms, event thresholds, etc.)
+    // as "attribute properties" — a separate DB namespace from device/class properties.
+    // AttrPropEntry: one attribute's properties as returned by get_device/class_attribute_property.
+    struct AttrPropEntry {
+        std::string attr_name;
+        PropValues  props;  // same PropEntry type as device/class props
+    };
+    using AttrPropList = std::vector<AttrPropEntry>;
+
+    virtual DbResult<std::vector<std::string>> get_device_attribute_list(
+        const std::string& device);
+
+    // Query attribute / command names directly from the live device server.
+    // Returns DbError if the device is unreachable — callers fall back to DB as needed.
+    virtual DbResult<std::vector<std::string>> get_live_attribute_names(
+        const std::string& device);
+    virtual DbResult<std::vector<std::string>> get_live_command_names(
+        const std::string& device);
+    virtual DbResult<std::vector<std::string>> get_device_pipe_list(
+        const std::string& device);
+
+    virtual DbResult<AttrPropList> get_device_attribute_properties(
+        const std::string& device, const std::vector<std::string>& attr_names);
+    virtual DbVoidResult put_device_attribute_properties(
+        const std::string& device, const AttrPropList& attrs);
+    virtual DbVoidResult delete_device_attribute_properties(
+        const std::string& device, const std::vector<std::string>& attr_names);
+
+    virtual DbResult<std::vector<std::string>> get_class_attribute_list(
+        const std::string& class_name);
+    virtual DbResult<AttrPropList> get_class_attribute_properties(
+        const std::string& class_name, const std::vector<std::string>& attr_names);
+    virtual DbVoidResult put_class_attribute_properties(
+        const std::string& class_name, const AttrPropList& attrs);
+    virtual DbVoidResult delete_class_attribute_properties(
+        const std::string& class_name, const std::vector<std::string>& attr_names);
 
     // Property write / delete (Phase 3.2)
     // Mirrors Jive's TaskDevicePropertyNode.setProperty / deleteProperty.

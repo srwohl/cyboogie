@@ -3,10 +3,7 @@
 namespace tango {
 struct AppState;
 
-class StatusBar {
-public:
-    // Renders a fixed-height bar at the bottom of the main window.
-    static void render(const AppState& state);
-};
+// Renders a fixed-height bar at the bottom of the main window.
+void render_status_bar(const AppState& state);
 
 }  // namespace tango
