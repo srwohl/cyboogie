@@ -122,6 +122,9 @@ struct DeviceTestState {
     int  active_tab{ 0 };
     bool device_online{ false };
     bool show_log{ false };
+
+    size_t   confirm_cmd_idx{ SIZE_MAX };
+    uint64_t confirm_session{ 0 };
 };
 
 struct DeviceTestSession {
@@ -129,7 +132,7 @@ struct DeviceTestSession {
     std::string      window_id;
     uint64_t         session_id{ 0 };
     bool             open{ true };
-    std::unique_ptr<DeviceSession> session;
+    std::shared_ptr<DeviceSession> session;
     DeviceTestState  state;
 
     DeviceTestSession() = default;

@@ -100,15 +100,14 @@ static void do_connect(AppState& state, uint64_t session_id, const std::string& 
             err = e.what();
         }
 
-        DeviceSession* raw = sess.release();
+        std::shared_ptr<DeviceSession> shared_sess(std::move(sess));
 
-        dispatcher->post_to_main([&state, session_id, raw, err,
+        dispatcher->post_to_main([&state, session_id, shared_sess, err,
                                    attrs = std::move(attrs),
                                    cmds  = std::move(cmds),
                                    pipes = std::move(pipes),
                                    dev_state, dev_status,
                                    dev_info = std::move(dev_info)]() mutable {
-            std::unique_ptr<DeviceSession> owned(raw);
             for (auto& w : state.test_windows) {
                 if (w.session_id != session_id) continue;
                 auto& ts = w.state;
@@ -117,7 +116,7 @@ static void do_connect(AppState& state, uint64_t session_id, const std::string& 
                     ts.load.error = err;
                     return;
                 }
-                w.session = std::move(owned);
+                w.session = shared_sess;
                 ts.attrs.clear();
                 for (auto& ai : attrs) ts.attrs.push_back({ai, {}, {}, {}, {}, false, false, false, 0.f});
                 ts.cmds.clear();
@@ -394,36 +393,60 @@ static void render_attribute_tab(DeviceTestSession& w, AppState& state) {
 
     const std::string filter_str(ts.filter);
 
+    // Build visible index list for select-all and row iteration.
+    std::vector<size_t> vis_attrs;
+    {
+        std::string lf = filter_str;
+        std::transform(lf.begin(), lf.end(), lf.begin(), ::tolower);
+        for (size_t i = 0; i < ts.attrs.size(); ++i) {
+            if (!lf.empty()) {
+                std::string ln = ts.attrs[i].info.name;
+                std::transform(ln.begin(), ln.end(), ln.begin(), ::tolower);
+                std::string ll = ts.attrs[i].info.label;
+                std::transform(ll.begin(), ll.end(), ll.begin(), ::tolower);
+                if (ln.find(lf) == std::string::npos && ll.find(lf) == std::string::npos)
+                    continue;
+            }
+            vis_attrs.push_back(i);
+        }
+    }
+
     if (!ImGui::BeginTable("##attr_table", 7,
             ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollY |
-            ImGuiTableFlags_RowBg   | ImGuiTableFlags_Resizable,
+            ImGuiTableFlags_RowBg   | ImGuiTableFlags_Resizable |
+            ImGuiTableFlags_SizingStretchProp,
             ImVec2(0, ImGui::GetContentRegionAvail().y * (ts.show_log ? 0.6f : 1.0f))))
         return;
 
     ImGui::TableSetupScrollFreeze(0, 1);
-    ImGui::TableSetupColumn("☑",       ImGuiTableColumnFlags_WidthFixed,  24.f);
+    ImGui::TableSetupColumn("##ar",    ImGuiTableColumnFlags_WidthFixed,   24.f);
     ImGui::TableSetupColumn("Name",    ImGuiTableColumnFlags_WidthStretch, 0.25f);
     ImGui::TableSetupColumn("Type",    ImGuiTableColumnFlags_WidthFixed,  120.f);
     ImGui::TableSetupColumn("RW",      ImGuiTableColumnFlags_WidthFixed,   32.f);
     ImGui::TableSetupColumn("Value",   ImGuiTableColumnFlags_WidthStretch, 0.35f);
     ImGui::TableSetupColumn("Set",     ImGuiTableColumnFlags_WidthStretch, 0.25f);
     ImGui::TableSetupColumn("Actions", ImGuiTableColumnFlags_WidthFixed,  100.f);
-    ImGui::TableHeadersRow();
 
-    for (size_t i = 0; i < ts.attrs.size(); ++i) {
+    // Custom header row with select-all checkbox for auto-refresh.
+    ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
+    ImGui::TableSetColumnIndex(0);
+    {
+        int n_ar = 0;
+        for (size_t i : vis_attrs) if (ts.attrs[i].auto_refresh) ++n_ar;
+        bool all = !vis_attrs.empty() && n_ar == static_cast<int>(vis_attrs.size());
+        if (ImGui::Checkbox("##arar", &all))
+            for (size_t i : vis_attrs) ts.attrs[i].auto_refresh = all;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Auto-refresh");
+    }
+    ImGui::TableSetColumnIndex(1); ImGui::TableHeader("Name");
+    ImGui::TableSetColumnIndex(2); ImGui::TableHeader("Type");
+    ImGui::TableSetColumnIndex(3); ImGui::TableHeader("RW");
+    ImGui::TableSetColumnIndex(4); ImGui::TableHeader("Value");
+    ImGui::TableSetColumnIndex(5); ImGui::TableHeader("Set");
+    ImGui::TableSetColumnIndex(6); ImGui::TableHeader("Actions");
+
+    for (size_t i : vis_attrs) {
         auto& row = ts.attrs[i];
-        // Filter
-        if (!filter_str.empty()) {
-            std::string lower_name = row.info.name;
-            std::transform(lower_name.begin(), lower_name.end(), lower_name.begin(), ::tolower);
-            std::string lower_label = row.info.label;
-            std::transform(lower_label.begin(), lower_label.end(), lower_label.begin(), ::tolower);
-            std::string lower_filt = filter_str;
-            std::transform(lower_filt.begin(), lower_filt.end(), lower_filt.begin(), ::tolower);
-            if (lower_name.find(lower_filt) == std::string::npos &&
-                lower_label.find(lower_filt) == std::string::npos)
-                continue;
-        }
 
         ImGui::TableNextRow();
         ImGui::PushID(static_cast<int>(i));
@@ -584,12 +607,10 @@ static void render_command_tab(DeviceTestSession& w, AppState& state) {
     auto& ts = w.state;
     const std::string filter_str(ts.filter);
 
-    static size_t s_confirm_idx = SIZE_MAX;
-    static uint64_t s_confirm_session = 0;
-
     if (!ImGui::BeginTable("##cmd_table", 6,
             ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollY |
-            ImGuiTableFlags_RowBg   | ImGuiTableFlags_Resizable))
+            ImGuiTableFlags_RowBg   | ImGuiTableFlags_Resizable |
+            ImGuiTableFlags_SizingStretchProp))
         return;
 
     ImGui::TableSetupScrollFreeze(0, 1);
@@ -690,8 +711,8 @@ static void render_command_tab(DeviceTestSession& w, AppState& state) {
         if (!can_exec) ImGui::BeginDisabled();
         if (ImGui::SmallButton("Execute")) {
             if (!cmd_arg_has_input(row.info.in_type) && needs_confirm(row.info.name)) {
-                s_confirm_idx     = i;
-                s_confirm_session = w.session_id;
+                ts.confirm_cmd_idx = i;
+                ts.confirm_session = w.session_id;
                 ImGui::OpenPopup("ConfirmExec");
             } else {
                 submit_execute(state, w.session_id, i);
@@ -706,18 +727,18 @@ static void render_command_tab(DeviceTestSession& w, AppState& state) {
 
     // Confirmation popup (rendered outside the table)
     if (ImGui::BeginPopupModal("ConfirmExec", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        if (s_confirm_idx < ts.cmds.size()) {
-            ImGui::Text("Execute %s?", ts.cmds[s_confirm_idx].info.name.c_str());
+        if (ts.confirm_cmd_idx < ts.cmds.size()) {
+            ImGui::Text("Execute %s?", ts.cmds[ts.confirm_cmd_idx].info.name.c_str());
             ImGui::TextDisabled("This command has no argin and may be destructive.");
         }
         if (ImGui::Button("OK", {80,0})) {
-            if (s_confirm_idx < ts.cmds.size())
-                submit_execute(state, s_confirm_session, s_confirm_idx);
-            s_confirm_idx = SIZE_MAX;
+            if (ts.confirm_cmd_idx < ts.cmds.size())
+                submit_execute(state, ts.confirm_session, ts.confirm_cmd_idx);
+            ts.confirm_cmd_idx = SIZE_MAX;
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button("Cancel", {80,0})) { s_confirm_idx = SIZE_MAX; ImGui::CloseCurrentPopup(); }
+        if (ImGui::Button("Cancel", {80,0})) { ts.confirm_cmd_idx = SIZE_MAX; ImGui::CloseCurrentPopup(); }
         ImGui::EndPopup();
     }
 }
